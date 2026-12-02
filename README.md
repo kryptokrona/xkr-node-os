@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Your own Kryptokrona node. Plug it in, open the panel, done.</b><br>
-  The operating system behind the XKR Node Nano and Mini: in sync within minutes, run from a clean web panel, and kept up to date with signed updates.
+  The operating system behind the XKR Node: in sync within minutes, run from a clean web panel, and kept up to date with signed updates.
 </p>
 
 <p align="center">
@@ -71,15 +71,9 @@ That's it. The card already holds the whole Kryptokrona chain, so the node catch
 - **Signed updates only.** Every update is checked against an Ed25519 signature and a SHA-256 checksum, and an old update can't be replayed to downgrade a node.
 - Built with the UK PSTI, EU RED / EN 18031 and California SB-327 requirements in mind.
 
-## The hardware
+## Forgot your password?
 
-| | **XKR Node Nano** | **XKR Node Mini** |
-|---|---|---|
-| Board | Orange Pi Zero 3 | Raspberry Pi 5 |
-| Best for | A quiet, low-power node at home | Node, Hugin relay and p2pool, all at once |
-| Storage | 64 GB microSD with the chain preloaded | 64 GB microSD with the chain preloaded |
-
-Forgot your password? Put an empty file named `RESET` on the card's small `XKRCONF` drive and boot again. Your settings are cleared, the blockchain stays.
+Put an empty file named `RESET` on the card's small `XKRCONF` drive and boot again. Your settings are cleared, the blockchain stays.
 
 ## Already running a node?
 

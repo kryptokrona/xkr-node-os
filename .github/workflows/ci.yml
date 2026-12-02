@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    name: Scripts and system files
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck nftables
+      - name: Shell scripts parse
+        run: |
+          set -e
+          for f in $(git ls-files '*.sh') rootfs/usr/local/sbin/xkr-*; do
+            if head -1 "$f" | grep -q python; then continue; fi
+            echo "bash -n $f"; bash -n "$f"
+          done
+      - name: shellcheck (errors)
+        run: |
+          shellcheck --severity=error $(git ls-files '*.sh') \
+            $(for f in rootfs/usr/local/sbin/xkr-*; do head -1 "$f" | grep -q python || echo "$f"; done)
+      - name: Python compiles
+        run: |
+          set -e
+          for f in $(git ls-files '*.py') $(for f in rootfs/usr/local/sbin/xkr-*; do head -1 "$f" | grep -q python && echo "$f"; done); do
+            echo "compile $f"; python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f"
+          done
+      - name: Firewall loads
+        run: sudo nft -c -f rootfs/etc/nftables.conf
+      - name: sudoers is valid
+        run: sudo visudo -cf rootfs/etc/sudoers.d/xkr-panel
+      - name: systemd units
+        run: |
+          # syntax and references only: the binaries they start are not on the runner
+          systemd-analyze verify --man=no rootfs/etc/systemd/system/*.service 2>&1 \
+            | grep -vE 'is not executable|No such file|not found|Failed to prepare filename|unknown user|Unit .* not found|Command .* is not' \
+            | tee /tmp/verify.txt
+          ! grep -qiE 'unknown (key|section)|invalid|failed to parse' /tmp/verify.txt
+
+  panel:
+    name: Panel builds and matches rootfs
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: panel-ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel-ui/package-lock.json
+      - run: npm ci
+      - name: svelte-check
+        run: npx svelte-check --tsconfig ./tsconfig.json --threshold error
+      - name: Build
+        run: XKR_PANEL_OUT=$RUNNER_TEMP/static npm run build
+      - name: Committed panel is up to date
+        run: |
+          if ! diff -r "$RUNNER_TEMP/static" ../rootfs/usr/local/lib/xkr-node/panel/static; then
+            echo "::error::rootfs/.../panel/static is not the build of panel-ui/src. Run 'npm run build' in panel-ui and commit it."
+            exit 1
+          fi
+
+  api:
+    name: Panel API against the mock node
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the dev panel
+        run: |
+          dev/run-dev.sh "$RUNNER_TEMP/state" > "$RUNNER_TEMP/dev.log" 2>&1 &
+          for _ in $(seq 30); do curl -fs http://127.0.0.1:8080/api/state >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/dev.log"; exit 1
+      - name: API tests
+        run: dev/api-test.sh http://127.0.0.1:8080 "$RUNNER_TEMP/state"
+      - name: Server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/dev.log"
+
+  update-package:
+    name: Node update builds, signs and passes the node's check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Throwaway key and an xkrd manifest to add to
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/k/cur" && cd "$RUNNER_TEMP/k"
+          "$GITHUB_WORKSPACE/producer/sign-release.sh" keygen
+          cd cur && cp ../update-pub.pem . && echo x > xkr-v1.0.0-aarch64-unknown-linux-gnu.tar.gz
+          XKR_UPDATE_KEY=../update-key.pem "$GITHUB_WORKSPACE/producer/sign-release.sh" sign \
+            xkr-v1.0.0-aarch64-unknown-linux-gnu.tar.gz https://example.invalid/x.tgz ""
+          printf 'UPDATE_REPO=OWNER/x\nXKR_UPDATE_KEY=%s\nXKR_UPDATE_PUB=%s\n' \
+            "$RUNNER_TEMP/k/update-key.pem" "$RUNNER_TEMP/k/update-pub.pem" > ../pub.conf
+      - name: publish-node.sh --dry-run
+        run: producer/publish-node.sh 0.0.0-ci --dry-run --from "$RUNNER_TEMP/k/cur" --conf "$RUNNER_TEMP/k/pub.conf"
+      - name: Signature verifies, a changed manifest does not
+        run: |
+          set -e
+          d=out/publish-dry-run k="$RUNNER_TEMP/k/update-pub.pem"
+          openssl pkeyutl -verify -pubin -inkey "$k" -rawin -in $d/manifest.json -sigfile $d/manifest.json.sig
+          sed 's/0.0.0-ci/9.9.9/' $d/manifest.json > /tmp/m.json
+          ! openssl pkeyutl -verify -pubin -inkey "$k" -rawin -in /tmp/m.json -sigfile $d/manifest.json.sig
+      - name: The node's package check accepts it, and refuses a bad one
+        run: |
+          set -e
+          sed -n '/^node_check_tree/,/^PY$/p' rootfs/usr/local/sbin/xkr-admin | sed '1,3d;$d' > /tmp/check.py
+          mkdir /tmp/pkg && tar -xzf out/publish-dry-run/xkr-node-0.0.0-ci.tar.gz -C /tmp/pkg
+          test "$(cat /tmp/pkg/xkr-node-update/VERSION)" = 0.0.0-ci
+          python3 -I /tmp/check.py /tmp/pkg/xkr-node-update/rootfs
+          cp -R /tmp/pkg /tmp/bad
+          echo x > /tmp/bad/xkr-node-update/rootfs/etc/xkr-node/board.env
+          ln -s /etc/shadow /tmp/bad/xkr-node-update/rootfs/usr/local/lib/xkr-node/evil
+          ! python3 -I /tmp/check.py /tmp/bad/xkr-node-update/rootfs

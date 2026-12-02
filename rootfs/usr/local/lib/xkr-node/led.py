@@ -3,7 +3,7 @@
 
   spi      (Nano, Orange Pi Zero 3) standard library only. Each WS2812 bit becomes 3 SPI bits at
            2.4 MHz (1 -> 110, 0 -> 100), so the timing comes from the SPI hardware.
-  pi5-pio  (Mini, Raspberry Pi 5) Adafruit's Pi 5 NeoPixel driver: the RP1 chip's PIO clocks the
+  pi5-pio  (Raspberry Pi 5) Adafruit's Pi 5 NeoPixel driver: the RP1 chip's PIO clocks the
            bits out with exact timing on any GPIO. Package Adafruit-Blinka-Raspberry-Pi5-Neopixel,
            installed in /opt/xkr-led (see build/chroot-setup.sh); it needs /dev/pio0.
 

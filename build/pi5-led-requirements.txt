@@ -1,4 +1,4 @@
-# Adafruit's Raspberry Pi 5 NeoPixel driver (RP1 PIO), for the Mini's LED strip (XKR_LED_DRIVER=pi5-pio).
+# Adafruit's Raspberry Pi 5 NeoPixel driver (RP1 PIO), for the Pi 5's LED strip (XKR_LED_DRIVER=pi5-pio).
 # Installed into /opt/xkr-led by chroot-setup.sh with --require-hashes --only-binary :all:.
 # No Python dependencies. GPL-2.0-only (source: github.com/adafruit/Adafruit_Blinka_Raspberry_Pi5_Neopixel).
 # To update: take the new version's aarch64 wheel hashes from https://pypi.org/pypi/Adafruit-Blinka-Raspberry-Pi5-Neopixel/json

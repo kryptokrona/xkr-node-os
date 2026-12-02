@@ -38,7 +38,7 @@ for u in pi orangepi armbian; do id "$u" >/dev/null 2>&1 && userdel -r "$u" 2>/d
 passwd -l root >/dev/null
 
 # ---------------------------------------------------------------- LED driver
-# The Pi 5 (Mini) drives the strip with Adafruit's NeoPixel driver on the RP1 PIO. It goes in its own
+# The Pi 5 drives the strip with Adafruit's NeoPixel driver on the RP1 PIO. It goes in its own
 # venv, pinned by hash, prebuilt wheels only. The Zero 3 (Nano) keeps the stdlib SPI driver: nothing to install.
 LED_DRIVER=$(sed -n 's/^XKR_LED_DRIVER=//p' /etc/xkr-node/board.env)
 if [[ "$LED_DRIVER" == pi5-pio ]]; then

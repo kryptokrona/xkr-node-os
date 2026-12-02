@@ -45,7 +45,7 @@ MONO = "Menlo, Consolas, monospace"
 BOARDS = {
     "zero3": {"name": "XKR Node Nano", "board": "Orange Pi Zero 3", "power": "USB-C, 5 V, at least 3 A",
               "radio_key": "RADIO_ZERO3"},
-    "pi5": {"name": "XKR Node Mini", "board": "Raspberry Pi 5", "power": "USB-C, 5.1 V, 5 A (27 W)",
+    "pi5": {"name": "XKR Node", "board": "Raspberry Pi 5", "power": "USB-C, 5.1 V, 5 A (27 W)",
             "radio_key": "RADIO_PI5"},
 }
 CONF_KEYS = ["MAKER_NAME", "MAKER_ADDRESS", "MAKER_CONTACT", "DOC_URL", "SOURCE_URL",
