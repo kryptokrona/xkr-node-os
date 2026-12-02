@@ -8,6 +8,8 @@
 #   sudo ./install-existing.sh --owner alice --release /home/alice/xkr-v1.0.0-aarch64-unknown-linux-gnu \
 #        --data /home/alice/.xkr --tmux node --payout SEKR... --public-name mynode.example.org
 #   sudo ./install-existing.sh --rollback      # back to the hand-started node (see the end)
+#   sudo ./install-existing.sh --upgrade       # already installed: only the newer node files
+#                                              # (panel, scripts, services) from this bundle
 #
 # The same as an image:
 #   users xkr / xkr-panel / xkr-led / xkr-miner / xkr-admin (key-only, off until a key is added
@@ -27,14 +29,14 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BACKUP=/var/backups/xkr-node-install
 DATA=/var/lib/xkr STATE=/var/lib/xkr-node CONF=/etc/xkr-node
-OWNER="" RELEASE="" OLD_DATA="" TMUX_SESSION="" PAYOUT="" PUBNAME="" BOARD=pi4 LED=0 ROLLBACK=0
+OWNER="" RELEASE="" OLD_DATA="" TMUX_SESSION="" PAYOUT="" PUBNAME="" BOARD=pi4 LED=0 ROLLBACK=0 UPGRADE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --owner) OWNER=$2; shift 2 ;;          --release) RELEASE=$2; shift 2 ;;
     --data) OLD_DATA=$2; shift 2 ;;        --tmux) TMUX_SESSION=$2; shift 2 ;;
     --payout) PAYOUT=$2; shift 2 ;;        --public-name) PUBNAME=$2; shift 2 ;;
     --board) BOARD=$2; shift 2 ;;          --led) LED=1; shift ;;
-    --rollback) ROLLBACK=1; shift ;;
+    --rollback) ROLLBACK=1; shift ;;       --upgrade) UPGRADE=1; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -63,6 +65,52 @@ if [[ $ROLLBACK == 1 ]]; then
   echo "Rolled back. Start the node again as $OWNER, e.g.:"
   echo "  tmux new -s ${TMUX_SESSION:-node} -c $RELEASE '$OLD_CMD'"
   echo "Packages, users and the panel files stay installed but are off; run this script again to switch back."
+  exit 0
+fi
+
+# ------------------------------------------------------------------ upgrade
+# What a signed node software update does (xkr-admin node-update-run), from this bundle instead:
+# only node files, the machine's own files kept, a backup first, then a reload and restarts.
+if [[ $UPGRADE == 1 ]]; then
+  [[ -f "$STATE/.firstboot-done" ]] || die "not installed yet: run it without --upgrade first"
+  [[ -d "$HERE/rootfs/usr/local/lib/xkr-node/panel/static" ]] || die "run it from the install bundle (rootfs/ missing next to it)"
+  VER=$(cat "$HERE/VERSION" 2>/dev/null || echo "local-$(date +%Y.%m.%d)")
+  OLDVER=$(cat "$CONF/node-version" 2>/dev/null || echo unknown)
+  step "node software $OLDVER -> $VER"
+  NEW=$(mktemp -d); trap 'rm -rf "$NEW"' EXIT
+  tar -C "$HERE/rootfs" --exclude='._*' -cf - . | tar -C "$NEW" -xf - --no-same-owner
+  rm -f "$NEW/etc/ssh/sshd_config.d/10-xkr-node.conf"          # this machine keeps its own SSH
+  sed -i 's|^    tcp dport { 11897, 11898, 3333, 37889 } accept$|&\n    # this machine: the owner'"'"'s SSH from anywhere, as before the install (XKR_KEEP_SSH)\n    tcp dport 22 accept|' "$NEW/etc/nftables.conf"
+  grep -q '^    tcp dport 22 accept$' "$NEW/etc/nftables.conf" || die "could not add the SSH rule to the new nftables.conf"
+  nft -c -f "$NEW/etc/nftables.conf" || die "the new firewall does not load"
+  visudo -cqf "$NEW/etc/sudoers.d/xkr-panel" || die "the new sudoers file is not valid"
+  for f in "$NEW"/usr/local/sbin/xkr-*; do
+    if head -1 "$f" | grep -q python; then python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f"
+    else bash -n "$f"; fi || die "$(basename "$f") does not parse"
+  done
+  CHANGED=$(cd "$NEW" && find . -type f | sed 's|^\./||' | while read -r f; do cmp -s "/$f" "$NEW/$f" || echo "$f"; done)
+  if [[ -z "$CHANGED" ]]; then echo "nothing changed"; echo "$VER" > "$CONF/node-version"; exit 0; fi
+  echo "$CHANGED" | sed 's/^/  /'
+  mkdir -p "$BACKUP"; B="$BACKUP/upgrade-$(date +%Y%m%d-%H%M%S).tar"
+  (cd / && echo "$CHANGED" | while read -r f; do [[ -e "/$f" ]] && echo "$f"; done | tar -cf "$B" -T -)
+  echo "old files backed up to $B (restore: tar -C / -xf $B)"
+  tar -C "$NEW" -cf - . | tar -C / -xf - --no-same-owner --no-overwrite-dir
+  chmod 755 /usr/local/sbin/xkr-*; chmod 440 /etc/sudoers.d/xkr-panel; chmod -R u=rwX,go=rX /usr/local/lib/xkr-node
+  echo "$VER" > "$CONF/node-version"
+  step "reloading and restarting what changed"
+  systemctl daemon-reload
+  udevadm control --reload 2>/dev/null || true
+  grep -qx 'etc/nftables.conf' <<<"$CHANGED" && systemctl reload-or-restart nftables.service
+  grep -qx 'etc/avahi/services/xkr-node.service' <<<"$CHANGED" && systemctl try-reload-or-restart avahi-daemon.service
+  for u in $(sed -n 's|^etc/systemd/system/\([^/]*\.\(service\|timer\)\)$|\1|p' <<<"$CHANGED"); do
+    case "$u" in xkr-firstboot.service|xkr-update.service|xkr-health.service|xkr-miner-guard.service|xkr-panel.service) continue ;; esac
+    systemctl is-active --quiet "$u" && { echo "  restart $u"; systemctl restart "$u"; }
+  done
+  grep -qx 'usr/local/lib/xkr-node/led.py' <<<"$CHANGED" && systemctl is-active --quiet xkr-led && systemctl restart xkr-led
+  systemctl restart xkr-panel
+  for _ in $(seq 30); do sleep 2; curl -fsk --max-time 3 https://127.0.0.1/api/state >/dev/null 2>&1 && break; done \
+    || die "the panel is not answering; restore the old files: tar -C / -xf $B && systemctl daemon-reload && systemctl restart xkr-panel"
+  echo; echo "Node software $VER installed; the panel is up. Updates from now on: System › Node software."
   exit 0
 fi
 

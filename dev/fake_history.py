@@ -3,7 +3,7 @@
 import json, math, random, sys, time
 
 random.seed(7)
-now, pts, height = int(time.time()), [], 2_631_400 - 2000 - 960   # ends where mock_xkrd starts
+now, pts, height = int(time.time()), [], 2_631_400 - 960   # ends at the height mock_xkrd catches up to
 for i in range(1440):
     t = now - (1440 - i) * 60
     height += 1 if random.random() < 0.667 else 0            # ~40 blocks an hour (90 s blocks)
