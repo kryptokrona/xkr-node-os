@@ -194,6 +194,25 @@ fetch_manifest() {
   echo "$d"
 }
 
+# vnewer A B: is version A newer than B? Semver-like: 1.0.1 > 1.0.0 > 1.0.0-alpha-2 > 1.0.0-alpha;
+# dates (2026.12.10) compare the same way. A build of your own ("1.0.0-local", or "local-<date>"
+# node software) counts as that version. Anything unreadable on B's side: A is newer.
+vnewer() { python3 -I - "$1" "$2" <<'PY'
+import re, sys
+def key(v):
+    v = v.strip().lstrip("v")
+    v = re.sub(r"^local-", "", v); v = re.sub(r"-local$", "", v)
+    main, _, pre = v.partition("-")
+    if not re.fullmatch(r"\d+(\.\d+)*", main): return None
+    nums = [int(x) for x in main.split(".")] + [0] * 4
+    ids = [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"[.-]", pre) if x] if pre else []
+    return (nums[:5], 1 if not pre else 0, ids)
+a, b = key(sys.argv[1]), key(sys.argv[2])
+sys.exit(0 if a is not None and (b is None or a > b) else 1)
+PY
+}
+is_local_build() { [[ "$1" == *local* ]]; }
+
 update_check() {
   local d latest cur notes failed avail
   if ! d=$(fetch_manifest 2>"$STATE/.update-err"); then
@@ -206,8 +225,8 @@ update_check() {
   nlatest=$(node_get "$d/m.json" version); nnotes=$(node_get "$d/m.json" notes)
   cur=$(current_version); ncur=$(node_version); rm -rf "$d"
   failed=$(ustate_get failed '[]')
-  avail=false; [[ -n "$latest" && "$latest" != "$cur" ]] && avail=true
-  [[ -n "$nlatest" && "$nlatest" != "$ncur" ]] && navail=true
+  avail=false; [[ -n "$latest" ]] && vnewer "$latest" "$cur" && avail=true     # never an older version
+  [[ -n "$nlatest" ]] && vnewer "$nlatest" "$ncur" && navail=true
   ustate checked="$(date +%s)" check_error=null current="$(jstr "$cur")" latest="$(jstr "$latest")" \
          notes="$(jstr "$notes")" available="$avail" \
          node_current="$(jstr "$ncur")" node_latest="$(jstr "$nlatest")" node_notes="$(jstr "$nnotes")" node_available="$navail"
@@ -270,7 +289,9 @@ auto_update() {   # xkr-update.timer, about once a day
   auto=$(json_get "$STATE/settings.json" auto_update true 2>/dev/null || echo true)
   [[ "$avail" == true ]] || { echo "up to date ($(current_version))"; return 0; }
   [[ "$auto" == true ]] || { echo "xkrd $latest is available; auto-update is off"; return 0; }
-  if ustate_get failed '[]' | grep -q "\"$latest\""; then
+  if is_local_build "$(current_version)"; then
+    echo "xkrd $latest is available; this node runs its own build ($(current_version)), so it is not replaced by itself (install it from the panel)"
+  elif ustate_get failed '[]' | grep -q "\"$latest\""; then
     echo "xkrd $latest failed here before; skipping (install it from the panel to retry)"
   else
     update_apply || true

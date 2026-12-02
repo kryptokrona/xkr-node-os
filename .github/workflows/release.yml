@@ -34,6 +34,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read        # to see whether CI passed on the commit
 
 jobs:
   release:
@@ -56,6 +57,13 @@ jobs:
           if [[ "$KIND" == node ]] && git ls-remote --exit-code --tags origin "refs/tags/node-$VERSION" >/dev/null; then
             echo "::error::node-$VERSION was released before; pick a new version"; exit 1
           fi
+
+      - name: CI passed on this commit
+        run: |
+          c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
+                --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"')
+          echo "CI on ${GITHUB_SHA:0:7}: ${c:-none}"
+          [[ "$c" == "completed success" ]] || { echo "::error::CI has not passed on this commit (${c:-no run}); wait for it or fix it first"; exit 1; }
 
       - name: Signing key
         env:

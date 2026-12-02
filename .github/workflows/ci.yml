@@ -34,6 +34,15 @@ jobs:
           for f in $(git ls-files '*.py') $(for f in rootfs/usr/local/sbin/xkr-*; do head -1 "$f" | grep -q python && echo "$f"; done); do
             echo "compile $f"; python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f"
           done
+      - name: Version order (only newer updates are offered)
+        run: |
+          set -e
+          sed -n '/^vnewer()/,/^is_local_build/p' rootfs/usr/local/sbin/xkr-admin > /tmp/v.sh; . /tmp/v.sh
+          yes() { vnewer "$1" "$2" || { echo "::error::$1 should be newer than $2"; exit 1; }; }
+          no()  { ! vnewer "$1" "$2" || { echo "::error::$1 should not be newer than $2"; exit 1; }; }
+          yes 1.0.1 1.0.0-local;  no 1.0.0-alpha 1.0.0-local;  yes 1.0.0-alpha-2 1.0.0-alpha
+          no 1.0.0-alpha 1.0.0-alpha-2;  yes 1.0.0 1.0.0-alpha-2;  no 1.0.0 1.0.0;  yes 1.0.0 unknown
+          yes 2026.12.10 2026.12.02;  no 2026.12.02 local-2026.12.02;  no 2026.11.30 2026.12.02
       - name: Firewall loads
         run: sudo nft -c -f rootfs/etc/nftables.conf
       - name: sudoers is valid
