@@ -28,9 +28,22 @@
 	const plural = (k: number | undefined, one: string, many: string) => `${int(k ?? 0)} ${(k ?? 0) === 1 ? one : many}`;
 
 	// The headline: what the owner needs to know, in one sentence and one line under it.
+	const boot = $derived(live.status?.bootstrap ?? null);
 	const headline = $derived.by(() => {
 		if (live.unreachable) return { title: 'Can’t reach your node', text: 'Check that it has power and is on your network.' };
 		if (!n) return { title: 'Loading…', text: '' };
+		if (boot && boot.state !== 'failed') {
+			if (boot.state === 'downloading' && boot.total) {
+				const left = boot.speed ? (boot.total - (boot.bytes ?? 0)) / boot.speed : null;
+				return {
+					title: 'Downloading the blockchain',
+					text: `${bytes(boot.bytes ?? 0)} of ${bytes(boot.total)} from ${boot.source}${left != null ? `, about ${duration(left)} left` : ''}. Much faster than syncing it block by block.`
+				};
+			}
+			if (boot.state === 'checking' || boot.state === 'verifying')
+				return { title: 'Checking the downloaded blockchain', text: 'Making sure it is complete and genuine before the node uses it. This takes a few minutes.' };
+			return { title: 'Getting the blockchain', text: `Asking ${boot.source} for a copy.` };
+		}
 		if (n.state?.mismatch)
 			return { title: 'The blockchain data needs attention', text: 'It does not match what the node expects. Restart the node; if this stays, look at the Log.' };
 		if (n.error) return { title: 'Your node is starting', text: 'This takes up to a minute, also after an update or a crash.' };
@@ -192,7 +205,15 @@
 			<h2 class="text-title text-lg">{headline.title}</h2>
 		</div>
 		{#if headline.text}<p class="text-muted-foreground text-sm">{headline.text}</p>{/if}
-		{#if n && !n.error && !n.synced}
+		{#if boot?.state === 'downloading' && boot.total}
+			<div class="flex flex-col gap-1.5">
+				<Progress value={((boot.bytes ?? 0) / boot.total) * 100} max={100} class="h-1.5" />
+				<span class="text-muted-foreground font-mono text-xs">{percent((boot.bytes ?? 0) / boot.total, 1)}{boot.speed ? ` · ${bytes(boot.speed)}/s` : ''}</span>
+			</div>
+		{:else if boot?.state === 'failed'}
+			<p class="text-warning text-xs">Fetching the blockchain did not work ({boot.reason}), so the node syncs it from the network instead. That takes longer.</p>
+		{/if}
+		{#if n && !n.error && !n.synced && !(boot && boot.state !== 'failed')}
 			<div class="flex flex-col gap-1.5">
 				<Progress value={(n.sync_progress ?? 0) * 100} max={100} class="h-1.5" />
 				<span class="text-muted-foreground font-mono text-xs">{percent(n.sync_progress, 1)}</span>

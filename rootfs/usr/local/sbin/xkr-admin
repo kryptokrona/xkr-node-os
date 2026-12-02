@@ -369,7 +369,7 @@ node_update_run() {
   [[ "$(cat "$new/VERSION" 2>/dev/null)" == "$ver" ]] || node_fail "package version does not match the manifest"
 
   # what this machine keeps as its own (install-existing.sh machines: the owner's SSH)
-  rm -f "$new/rootfs/etc/xkr-node/update.conf"
+  rm -f "$new/rootfs/etc/xkr-node/update.conf" "$new/rootfs/etc/xkr-node/bootstrap.conf"
   if [[ "${XKR_KEEP_SSH:-0}" == 1 ]]; then
     rm -f "$new/rootfs/etc/ssh/sshd_config.d/10-xkr-node.conf"
     keep_ssh_firewall "$new/rootfs/etc/nftables.conf"
@@ -423,7 +423,7 @@ allowed = ("etc/systemd/system/", "etc/xkr-node/", "etc/sudoers.d/xkr-panel", "e
            "etc/avahi/services/", "etc/udev/rules.d/", "etc/ssh/sshd_config.d/",
            "usr/local/lib/xkr-node/", "usr/local/sbin/xkr-")
 mine = ("etc/xkr-node/board", "etc/xkr-node/board.env", "etc/xkr-node/image-version", "etc/xkr-node/node-version",
-        "etc/xkr-node/update.conf", "etc/xkr-node/update-pub.pem", "etc/xkr-node/xkrd.env", "etc/xkr-node/miner.env",
+        "etc/xkr-node/update.conf", "etc/xkr-node/bootstrap.conf", "etc/xkr-node/update-pub.pem", "etc/xkr-node/xkrd.env", "etc/xkr-node/miner.env",
         "etc/xkr-node/tls/")
 bad = []
 for d, dirs, files in os.walk(root):

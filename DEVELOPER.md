@@ -196,6 +196,8 @@ Do steps 1–3 on a Linux ARM64 machine. A Pi 5 with a USB SSD is ideal: it buil
    sudo build/build-image.sh --board zero3 --base Armbian_…_Orangepizero3_trixie_current_minimal.img.xz --xkr xkr-1.0.0-alpha-aarch64-unknown-linux-gnu.tar.gz --sums SHA256SUMS --snapshot snapshot --update-key update-pub.pem
    ```
    The xkr archive is checked against the release `SHA256SUMS` and against its own internal checksums.
+
+   **Or an image without the chain** (small, quick to write, buildable anywhere): leave out `--snapshot`. The node then fetches the chain on first start (see *Chain bootstrap* below). `--bootstrap-url https://…/snapshot` sets the image's default source.
 4. **Cards** (Mac or Linux). Each card takes about 10–18 minutes; several readers on a hub write in parallel:
    ```bash
    python3 producer/make_cards.py --image out/xkr-node-zero3-2026.11.27.img --board zero3
@@ -210,6 +212,15 @@ Do steps 1–3 on a Linux ARM64 machine. A Pi 5 with a USB SSD is ideal: it buil
    - `brew install qrencode` (or `apt install qrencode`) is needed for the QR code on the box card. The image installs qrencode for the panel's invite QR.
 
 Use high-endurance A2 cards (Samsung PRO Endurance, SanDisk High Endurance).
+
+### Chain bootstrap
+A node with no `chain.redb` runs `xkr-bootstrap` once, before xkrd starts. It fetches the chain from a web folder that holds `snapshot.json` and `chain.redb` (the `make-snapshot.sh` output, served by any web server):
+
+- The source is the first line of `bootstrap.txt` on the card's XKRCONF partition (the factory station, or your own server), else `BOOTSTRAP_URL` in `/etc/xkr-node/bootstrap.conf`. Neither set: xkrd syncs from the network as before.
+- The download resumes after a power cut or a dropped link. The panel's Node page shows progress, speed and time left.
+- The chain goes in place only if its SHA-256 matches `snapshot.json` **and** `xkrd db verify-state` accepts it. That check compares the chain's state hashes with the list built into xkrd, so a server cannot hand out a chain of its own.
+- Any failure removes the partial file and xkrd syncs from the network. The result is kept in `/var/lib/xkr-node/bootstrap-result.json`.
+- `dev/bootstrap-test.sh` tests it on any Linux machine with a local server and a stand-in xkrd (CI runs it).
 
 ## Developing the panel on a laptop
 ```bash

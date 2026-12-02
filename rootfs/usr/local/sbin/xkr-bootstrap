@@ -1,0 +1,142 @@
+#!/bin/bash
+# xkr-bootstrap (xkr-bootstrap.service, before xkrd): fetch the chain instead of syncing it.
+#
+# Runs only while /var/lib/xkr has no chain.redb, so once per card. The source is a folder on
+# a web server holding snapshot.json + chain.redb (producer/make-snapshot.sh makes both):
+#   - XKRCONF/bootstrap.txt     one line, the folder's URL (the factory station, or your own)
+#   - BOOTSTRAP_URL in /etc/xkr-node/bootstrap.conf   (the image's default; empty = none)
+#
+# 1. snapshot.json: height, size and SHA-256 of chain.redb; is there room on the card?
+# 2. download chain.redb, resumable (a power cut or a dropped link continues where it was)
+# 3. SHA-256 must match: catches a broken card, transfer or file
+# 4. `xkrd db verify-state`: recomputes the chain's state hashes and compares them with the
+#    list built into xkrd, so a server can't hand out a chain of its own
+# 5. only then chain.redb goes in place and xkrd starts from it
+# Anything that fails: the partial download is removed and xkrd syncs from the network as
+# it would without a bootstrap. The service always exits 0, so xkrd starts either way.
+# Progress for the panel: /run/xkr-bootstrap.json. Result (for the factory test):
+# /var/lib/xkr-node/bootstrap-result.json.
+set -uo pipefail
+DATA=${XKR_DATA:-/var/lib/xkr}
+CONF=${XKR_CONF:-/etc/xkr-node}
+STATEF=${XKR_BOOTSTRAP_STATE:-/run/xkr-bootstrap.json}
+RESULT=${XKR_BOOTSTRAP_RESULT:-/var/lib/xkr-node/bootstrap-result.json}
+XKRD=${XKR_XKRD:-/opt/xkr/current/xkrd}
+RUN_AS=${XKR_RUN_AS-xkr}                  # "" in tests: run as the current user
+LOCK=${XKR_UPDATE_LOCK:-/run/xkr-update.lock}
+CFGDEV_LABEL=XKRCONF
+WORK="$DATA/.bootstrap"
+TRIES=${XKR_BOOTSTRAP_TRIES:-3}
+log() { echo "xkr-bootstrap: $*"; }
+
+# state key=value ...  -> the progress file (JSON); values are numbers or strings
+state() {
+  python3 -I - "$STATEF" "$@" <<'PY'
+import json, os, sys, time
+f = sys.argv[1]
+try: d = json.load(open(f))
+except (OSError, ValueError): d = {}
+for kv in sys.argv[2:]:
+    k, _, v = kv.partition("=")
+    d[k] = int(v) if v.lstrip("-").isdigit() else (None if v == "" else v)
+d["updated"] = int(time.time())
+tmp = f + ".tmp"
+with open(tmp, "w") as o: json.dump(d, o)
+os.chmod(tmp, 0o644); os.replace(tmp, f)
+PY
+}
+as_xkr() { if [[ -n "$RUN_AS" ]]; then runuser -u "$RUN_AS" -- "$@"; else "$@"; fi; }
+finish() {   # finish ok|failed|skipped "reason": the result file, and the progress file says so
+  local how=$1 why=${2:-}
+  state "state=$how" "reason=$why" "finished=$(date +%s)"
+  install -d "$(dirname "$RESULT")" 2>/dev/null
+  cp "$STATEF" "$RESULT" 2>/dev/null && chmod 644 "$RESULT"
+  log "$how${why:+: $why}"
+  exit 0
+}
+
+[[ -e "$DATA/chain.redb" ]] && exit 0       # the chain is here (from the image, or synced)
+
+# ---- where from
+URL=""
+if dev=$(blkid -L "$CFGDEV_LABEL" 2>/dev/null); then
+  m=$(mktemp -d); if mount -o ro,noexec,nosuid,nodev "$dev" "$m" 2>/dev/null; then
+    for f in bootstrap.txt BOOTSTRAP.TXT bootstrap; do
+      [[ -f "$m/$f" ]] && { URL=$(head -c 512 "$m/$f" | tr -d '\r' | head -1 | xargs); break; }
+    done
+    umount "$m"
+  fi; rmdir "$m"
+fi
+if [[ -z "$URL" && -f "$CONF/bootstrap.conf" ]]; then
+  URL=$(sed -n 's/^BOOTSTRAP_URL=//p' "$CONF/bootstrap.conf" | tail -1 | tr -d '"'"'" | xargs)
+fi
+URL=${XKR_BOOTSTRAP_URL:-$URL}
+[[ -n "$URL" ]] || exit 0                    # no source: xkrd syncs from the network
+url_re='^https?://[][A-Za-z0-9._:-]+(/[A-Za-z0-9._~/%-]*)?$'   # host (or [v6]:port) and a plain path
+[[ $URL =~ $url_re ]] || finish failed "not a usable address: $URL"
+URL=${URL%/}
+HOST=$(sed -E 's#^https?://([^/]+).*#\1#' <<<"$URL")
+
+exec 9>"$LOCK"; flock -w 60 9 || log "another update holds the lock; going on"   # xkr-health waits
+rm -f "$STATEF"; state "state=starting" "source=$HOST" "started=$(date +%s)"
+install -d -m 700 "$WORK"; [[ -n "$RUN_AS" ]] && chown "$RUN_AS:$RUN_AS" "$WORK" "$DATA" 2>/dev/null
+
+# ---- 1. what is offered
+curl -fsS --max-time 30 --max-filesize 65536 -o "$WORK/snapshot.json" "$URL/snapshot.json" \
+  || finish failed "no snapshot.json at $URL"
+read -r HEIGHT BYTES SUM < <(python3 -I - "$WORK/snapshot.json" <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+h, b, s = d["height"], d["bytes"], d["sha256"]
+assert isinstance(h, int) and h > 0 and isinstance(b, int) and b > 0 and re.fullmatch(r"[0-9a-f]{64}", s)
+print(h, b, s)
+PY
+) || finish failed "snapshot.json is not valid"
+state "height=$HEIGHT" "total=$BYTES"
+FREE=$(( $(df -B1 --output=avail "$DATA" | tail -1) ))
+[[ -f "$WORK/chain.redb.part" ]] && FREE=$(( FREE + $(stat -c %s "$WORK/chain.redb.part") ))
+(( FREE > BYTES + 1073741824 )) || finish failed "not enough room on the card ($((FREE>>20)) MiB free, $((BYTES>>20)) MiB needed)"
+log "chain at height $HEIGHT, $((BYTES>>20)) MiB, from $HOST"
+
+# ---- 2. download (resumes a .part left by a power cut)
+T0=$(date +%s); B0=$(stat -c %s "$WORK/chain.redb.part" 2>/dev/null || echo 0)
+ok=0
+[[ "$B0" == "$BYTES" ]] && ok=1                            # finished before a power cut
+for try in $( (( ok )) || seq "$TRIES"); do
+  state "state=downloading" "try=$try"
+  curl -fsS -C - --retry 5 --retry-delay 5 --retry-all-errors --speed-limit 102400 --speed-time 60 \
+       -o "$WORK/chain.redb.part" "$URL/chain.redb" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 2
+    have=$(stat -c %s "$WORK/chain.redb.part" 2>/dev/null || echo 0); el=$(( $(date +%s) - T0 ))
+    state "bytes=$have" "speed=$(( el > 0 ? (have - B0) / el : 0 ))"
+  done
+  wait "$pid" && { ok=1; break; }
+  have=$(stat -c %s "$WORK/chain.redb.part" 2>/dev/null || echo 0)
+  (( have > BYTES )) && rm -f "$WORK/chain.redb.part"      # longer than offered: start over
+  log "download stopped (try $try of $TRIES)"; sleep $(( try * 15 ))
+done
+(( ok )) || { rm -f "$WORK/chain.redb.part"; finish failed "the download did not finish"; }
+EL=$(( $(date +%s) - T0 )); state "bytes=$BYTES" "seconds=$EL" "speed=$(( EL > 0 ? (BYTES - B0) / EL : BYTES ))"
+
+# ---- 3. checksum
+state "state=checking"
+GOT=$(sha256sum "$WORK/chain.redb.part" | cut -d' ' -f1)
+[[ "$GOT" == "$SUM" ]] || { rm -f "$WORK/chain.redb.part"; finish failed "checksum mismatch (bad card, transfer or file)"; }
+
+# ---- 4. xkrd's own check against its built-in state hashes
+state "state=verifying"
+mv "$WORK/chain.redb.part" "$WORK/chain.redb"; [[ -n "$RUN_AS" ]] && chown "$RUN_AS:$RUN_AS" "$WORK/chain.redb"
+V0=$(date +%s)
+if ! as_xkr "$XKRD" db verify-state --db "$WORK/chain.redb" --db-cache-mb 64 >"$WORK/verify.log" 2>&1; then
+  tail -5 "$WORK/verify.log" | sed 's/^/  /'
+  rm -f "$WORK/chain.redb"; finish failed "the chain did not pass xkrd's state check"
+fi
+state "verify_seconds=$(( $(date +%s) - V0 ))"
+
+# ---- 5. in place
+mv "$WORK/chain.redb" "$DATA/chain.redb"
+cp "$WORK/snapshot.json" "$CONF/snapshot.json" 2>/dev/null || true
+rm -rf "$WORK"
+finish ok "height $HEIGHT"

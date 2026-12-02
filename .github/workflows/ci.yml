@@ -131,3 +131,10 @@ jobs:
           echo x > /tmp/bad/xkr-node-update/rootfs/etc/xkr-node/board.env
           ln -s /etc/shadow /tmp/bad/xkr-node-update/rootfs/usr/local/lib/xkr-node/evil
           ! python3 -I /tmp/check.py /tmp/bad/xkr-node-update/rootfs
+
+  bootstrap:
+    name: Chain bootstrap fetches, checks and refuses
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: dev/bootstrap-test.sh

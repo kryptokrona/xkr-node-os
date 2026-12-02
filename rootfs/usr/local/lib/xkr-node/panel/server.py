@@ -282,6 +282,23 @@ else:
     history_load()
 
 
+BOOTSTRAP_STATE = Path(os.environ.get("XKR_BOOTSTRAP_STATE", "/run/xkr-bootstrap.json"))
+
+
+def bootstrap_info():
+    """xkr-bootstrap's progress while it fetches the chain; a failure stays visible for 6 hours."""
+    try:
+        b = json.loads(BOOTSTRAP_STATE.read_text())
+    except (OSError, ValueError):
+        return None
+    st = b.get("state")
+    if st in ("starting", "downloading", "checking", "verifying"):
+        return b
+    if st == "failed" and time.time() - (b.get("finished") or 0) < 6 * 3600:
+        return b
+    return None
+
+
 def history_sample():
     node, p = rpc_status(), {"t": int(time.time())}
     if not node.get("error"):
@@ -513,7 +530,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/status":
             s, node = settings(), rpc_status()
             return self._send(200, {"node": node, "system": system_info(), "settings": s,
-                                    "miner": miner_info(s, node), **unit_info()})
+                                    "miner": miner_info(s, node), "bootstrap": bootstrap_info(), **unit_info()})
         if path == "/api/history":
             return self._send(200, {"interval": HISTORY_EVERY, "points": list(HISTORY)})
         if path == "/api/invite":

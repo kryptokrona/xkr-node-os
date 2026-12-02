@@ -36,6 +36,8 @@ class Live {
 		const n = this.status?.node;
 		if (this.unreachable) return { state: 'bad', label: 'Panel unreachable' };
 		if (!n) return { state: 'off', label: 'Loading' };
+		const b = this.status?.bootstrap;
+		if (b && b.state !== 'failed') return { state: 'warn', label: b.state === 'downloading' ? 'Downloading the blockchain' : 'Checking the blockchain' };
 		if (n.error) return { state: 'warn', label: 'Node is starting' };
 		if (n.state?.mismatch) return { state: 'bad', label: 'Database check failed' };
 		if (n.synced) return n.peers?.total ? { state: 'ok', label: 'In sync' } : { state: 'warn', label: 'In sync, no peers' };

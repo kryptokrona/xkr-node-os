@@ -80,6 +80,7 @@ if [[ $UPGRADE == 1 ]]; then
   NEW=$(mktemp -d); trap 'rm -rf "$NEW"' EXIT
   tar -C "$HERE/rootfs" --exclude='._*' -cf - . | tar -C "$NEW" -xf - --no-same-owner
   rm -f "$NEW/etc/ssh/sshd_config.d/10-xkr-node.conf"          # this machine keeps its own SSH
+  [[ -f "$CONF/bootstrap.conf" ]] && rm -f "$NEW/etc/xkr-node/bootstrap.conf"   # and its own settings
   sed -i 's|^    tcp dport { 11897, 11898, 3333, 37889 } accept$|&\n    # this machine: the owner'"'"'s SSH from anywhere, as before the install (XKR_KEEP_SSH)\n    tcp dport 22 accept|' "$NEW/etc/nftables.conf"
   grep -q '^    tcp dport 22 accept$' "$NEW/etc/nftables.conf" || die "could not add the SSH rule to the new nftables.conf"
   nft -c -f "$NEW/etc/nftables.conf" || die "the new firewall does not load"
@@ -181,7 +182,7 @@ install -d -m 700 "$BACKUP/files"
 done
 tar -C "$HERE/rootfs" --exclude='._*' --exclude='./etc/ssh/sshd_config.d/10-xkr-node.conf' -cf - . \
   | tar -C / -xf - --no-same-owner --no-overwrite-dir
-chmod 755 /usr/local/sbin/xkr-admin /usr/local/sbin/xkr-firstboot /usr/local/sbin/xkr-health /usr/local/sbin/xkr-miner-guard
+chmod 755 /usr/local/sbin/xkr-*
 chmod 440 /etc/sudoers.d/xkr-panel
 visudo -cq
 

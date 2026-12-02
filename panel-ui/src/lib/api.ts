@@ -82,6 +82,17 @@ export type NodeInfo = {
 export type HistoryPoint = { t: number; height?: number; peers?: number; hugin?: number | null; temp?: number; mem?: number };
 export type History = { interval: number; points: HistoryPoint[] };
 
+/** xkr-bootstrap: the chain being fetched from a bootstrap server (only on a card without one) */
+export type BootstrapInfo = {
+	state: 'starting' | 'downloading' | 'checking' | 'verifying' | 'failed';
+	source?: string;
+	height?: number;
+	total?: number;
+	bytes?: number;
+	speed?: number;
+	reason?: string | null;
+};
+
 export type Status = {
 	node: NodeInfo;
 	system: {
@@ -94,6 +105,7 @@ export type Status = {
 	};
 	settings: Settings;
 	miner: MinerInfo | null;
+	bootstrap?: BootstrapInfo | null;
 	unit: string;
 	board: string;
 	image: string;

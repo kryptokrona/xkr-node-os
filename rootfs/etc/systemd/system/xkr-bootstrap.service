@@ -1,0 +1,18 @@
+[Unit]
+Description=XKR Node: fetch the chain from a bootstrap server (only while there is none)
+Documentation=file:///usr/local/sbin/xkr-bootstrap
+After=network-online.target xkr-firstboot.service var-lib-xkr.mount
+Wants=network-online.target
+Requires=xkr-firstboot.service
+RequiresMountsFor=/var/lib/xkr
+ConditionPathExists=!/var/lib/xkr/chain.redb
+# pulled in by xkrd.service (Wants=), which waits for it; it always succeeds, so xkrd starts
+# afterwards either way: from the fetched chain, or syncing from the network
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xkr-bootstrap
+TimeoutStartSec=infinity
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

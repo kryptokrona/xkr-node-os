@@ -1,8 +1,9 @@
 [Unit]
 Description=Kryptokrona node (xkrd)
 Documentation=https://github.com/kryptokrona/xkr
-After=network-online.target xkr-firstboot.service var-lib-xkr.mount
-Wants=network-online.target
+After=network-online.target xkr-firstboot.service var-lib-xkr.mount xkr-bootstrap.service
+# a card without a chain fetches one first (xkr-bootstrap: does nothing when the chain is there)
+Wants=network-online.target xkr-bootstrap.service
 Requires=xkr-firstboot.service
 RequiresMountsFor=/var/lib/xkr
 # never give up restarting (RestartSec=10 keeps it from spinning)

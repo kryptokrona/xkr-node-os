@@ -1,11 +1,15 @@
 #!/bin/bash
-# Build an XKR Node SD-card image: base OS + xkrd + panel + the full chain snapshot.
+# Build an XKR Node SD-card image: base OS + xkrd + panel, with or without the chain.
 #
 #   sudo build/build-image.sh --board zero3|pi5 \
 #        --base  Armbian_…_Orangepizero3_trixie_current_minimal.img.xz  (or raspios …lite.img.xz)
 #        --xkr   xkr-1.0.0-alpha-aarch64-unknown-linux-gnu.tar.gz  --sums SHA256SUMS
-#        --snapshot snapshot/            (from producer/make-snapshot.sh: chain.redb + snapshot.json)
+#        [--snapshot snapshot/]          (from producer/make-snapshot.sh: chain.redb + snapshot.json)
+#        [--bootstrap-url http://…/]    (no --snapshot: where first boot fetches the chain)
 #        [--update-key update-pub.pem] [--version 2026.11.1] [--out out/]
+# Without --snapshot the image is small (no chain; GitHub can build it): at first boot
+# xkr-bootstrap fetches the chain from --bootstrap-url or from bootstrap.txt on XKRCONF (the
+# factory station), checks it, and otherwise xkrd syncs from the network.
 #
 # Linux only (loop devices, ext4 tools, chroot). On an x86_64 host it needs qemu-user-static
 # with binfmt (apt install qemu-user-static binfmt-support); on an ARM64 host (Pi 5, GitHub's
@@ -21,12 +25,13 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-BOARD="" BASE="" XKR="" SUMS="" SNAP="" UPKEY="" OUT="$HERE/out" VERSION=$(date +%Y.%m.%d)
+BOARD="" BASE="" XKR="" SUMS="" SNAP="" UPKEY="" BOOTURL="" OUT="$HERE/out" VERSION=$(date +%Y.%m.%d)
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --board) BOARD=$2; shift 2 ;;      --base) BASE=$2; shift 2 ;;
     --xkr) XKR=$2; shift 2 ;;          --sums) SUMS=$2; shift 2 ;;
     --snapshot) SNAP=$2; shift 2 ;;    --update-key) UPKEY=$2; shift 2 ;;
+    --bootstrap-url) BOOTURL=$2; shift 2 ;;
     --version) VERSION=$2; shift 2 ;;  --out) OUT=$2; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -36,7 +41,8 @@ step() { echo; echo "== $*"; }
 [[ $EUID -eq 0 ]] || die "run as root (loop devices and chroot)"
 [[ -f "$HERE/boards/$BOARD.env" ]] || die "--board must be one of: $(ls "$HERE/boards" | sed 's/.env//' | tr '\n' ' ')"
 [[ -f "$BASE" && -f "$XKR" && -f "$SUMS" ]] || die "--base, --xkr and --sums must be files"
-[[ -f "$SNAP/chain.redb" && -f "$SNAP/snapshot.json" ]] || die "--snapshot must hold chain.redb and snapshot.json"
+[[ -z "$SNAP" || ( -f "$SNAP/chain.redb" && -f "$SNAP/snapshot.json" ) ]] || die "--snapshot must hold chain.redb and snapshot.json"
+[[ -z "$BOOTURL" || "$BOOTURL" =~ ^https?:// ]] || die "--bootstrap-url must be an http(s) address"
 # shellcheck source=/dev/null
 . "$HERE/boards/$BOARD.env"
 
@@ -60,11 +66,16 @@ grep -E "  \*?$name\$" "$SUMS" > /tmp/xkr.sum || die "$name is not listed in $SU
 XKR_VER=$(echo "$name" | sed -E 's/^xkr-v?(.*)-aarch64-unknown-linux-gnu\.tar\.gz$/\1/')
 [[ "$XKR_VER" != "$name" ]] || die "expected an aarch64-unknown-linux-gnu archive, got $name"
 
-step "checking the snapshot"
-(cd "$SNAP" && sha256sum -c chain.redb.sha256) || die "chain.redb does not match chain.redb.sha256"
-SNAP_MB=$(( ($(stat -c %s "$SNAP/chain.redb") + 1048575) / 1048576 ))
-DATA_MB=$(( SNAP_MB + SNAP_MB / 25 + 768 ))   # +4 % ext4 overhead, +768 MiB to start with
-echo "snapshot $(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("height",d["height"],"from",d["date"])' "$SNAP/snapshot.json"), ${SNAP_MB} MiB"
+if [[ -n "$SNAP" ]]; then
+  step "checking the snapshot"
+  (cd "$SNAP" && sha256sum -c chain.redb.sha256) || die "chain.redb does not match chain.redb.sha256"
+  SNAP_MB=$(( ($(stat -c %s "$SNAP/chain.redb") + 1048575) / 1048576 ))
+  DATA_MB=$(( SNAP_MB + SNAP_MB / 25 + 768 ))   # +4 % ext4 overhead, +768 MiB to start with
+  echo "snapshot $(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("height",d["height"],"from",d["date"])' "$SNAP/snapshot.json"), ${SNAP_MB} MiB"
+else
+  DATA_MB=256                                   # grows to the whole card at first boot
+  echo "no snapshot: the chain comes from xkr-bootstrap (${BOOTURL:-bootstrap.txt on XKRCONF}) or the network"
+fi
 
 mkdir -p "$OUT"
 IMG="$OUT/xkr-node-$BOARD-$VERSION.img"
@@ -115,7 +126,7 @@ done
 
 step "installing the node files"
 cp -a "$HERE/rootfs/." "$MNT/"
-chmod 755 "$MNT/usr/local/sbin/xkr-admin" "$MNT/usr/local/sbin/xkr-firstboot" "$MNT/usr/local/sbin/xkr-health" "$MNT/usr/local/sbin/xkr-miner-guard"
+chmod 755 "$MNT"/usr/local/sbin/xkr-*
 chmod 440 "$MNT/etc/sudoers.d/xkr-panel"
 grep -E '^(BOARD|XKR_)[A-Z0-9_]*=' "$HERE/boards/$BOARD.env" | sed 's/[[:space:]]*#.*$//' > "$MNT/etc/xkr-node/board.env"
 echo "$BOARD" > "$MNT/etc/xkr-node/board"
@@ -159,13 +170,16 @@ install -m 644 "$HERE/build/pi5-led-requirements.txt" "$MNT/tmp/pi5-led-requirem
 chroot "$MNT" /tmp/chroot-setup.sh "$BOARD" "$BASE_KIND"
 rm -f "$MNT/tmp/chroot-setup.sh" "$MNT/tmp/pi5-led-requirements.txt" "$MNT/usr/bin/qemu-aarch64-static"
 
-step "copying the chain snapshot (${SNAP_MB} MiB)"
 XKR_UID=$(awk -F: '$1=="xkr"{print $3}' "$MNT/etc/passwd"); XKR_GID=$(awk -F: '$1=="xkr"{print $3}' "$MNT/etc/group")
-cp --sparse=always "$SNAP/chain.redb" "$MNT/var/lib/xkr/chain.redb"
-cp "$SNAP/snapshot.json" "$MNT/etc/xkr-node/snapshot.json"
+if [[ -n "$SNAP" ]]; then
+  step "copying the chain snapshot (${SNAP_MB} MiB)"
+  cp --sparse=always "$SNAP/chain.redb" "$MNT/var/lib/xkr/chain.redb"
+  cp "$SNAP/snapshot.json" "$MNT/etc/xkr-node/snapshot.json"
+  (cd "$MNT/var/lib/xkr" && sha256sum chain.redb | cut -d' ' -f1) | cmp -s - <(cut -d' ' -f1 "$SNAP/chain.redb.sha256") \
+    || die "chain.redb on the image does not match the snapshot"
+fi
+[[ -z "$BOOTURL" ]] || sed -i "s|^BOOTSTRAP_URL=.*|BOOTSTRAP_URL=$BOOTURL|" "$MNT/etc/xkr-node/bootstrap.conf"
 chown -R "$XKR_UID:$XKR_GID" "$MNT/var/lib/xkr"; chmod 700 "$MNT/var/lib/xkr"
-(cd "$MNT/var/lib/xkr" && sha256sum chain.redb | cut -d' ' -f1) | cmp -s - <(cut -d' ' -f1 "$SNAP/chain.redb.sha256") \
-  || die "chain.redb on the image does not match the snapshot"
 
 step "finishing"
 sync
