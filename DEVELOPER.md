@@ -147,9 +147,9 @@ Org owners of `kryptokrona` can change environments and secrets too; they are tr
 ```
 boards/            pi5.env, zero3.env: base image kind, root size, DB cache, LED driver + count
 rootfs/            files copied into the image
-  etc/systemd/system/  xkrd, xkr-firstboot, xkr-panel, xkr-led, xkr-update (.service + nightly .timer), xkr-health (.service + .timer), xkr-miner + xkr-miner-guard (.service + .timer; off until the owner turns mining on)
+  etc/systemd/system/  xkrd, xkr-firstboot, xkr-panel, xkr-led, xkr-update (.service + nightly .timer), xkr-health (.service + .timer), xkr-bootstrap, xkr-factory-test, xkr-miner + xkr-miner-guard (.service + .timer; off until the owner turns mining on)
   etc/nftables.conf, etc/sudoers.d/xkr-panel, etc/ssh/sshd_config.d, etc/avahi/services
-  usr/local/sbin/      xkr-firstboot (first boot + RESET), xkr-admin (root helper), xkr-health (restarts a hung xkrd), xkr-miner-guard (pauses the miner)
+  usr/local/sbin/      xkr-firstboot (first boot + RESET), xkr-admin (root helper), xkr-health (restarts a hung xkrd), xkr-miner-guard (pauses the miner), xkr-bootstrap (fetches the chain), xkr-factory-test (burn-in)
   usr/local/lib/xkr-node/panel/  server.py (Python stdlib only) + static/ (built from panel-ui/, committed)
   usr/local/lib/xkr-node/led.py  WS2812B (NeoPixel): Adafruit PIO driver on the Pi 5, stdlib SPI on the Zero 3
 build/pi5-led-requirements.txt   Adafruit Pi 5 NeoPixel driver, pinned by hash (installed in /opt/xkr-led)
@@ -216,11 +216,36 @@ Use high-endurance A2 cards (Samsung PRO Endurance, SanDisk High Endurance).
 ### Chain bootstrap
 A node with no `chain.redb` runs `xkr-bootstrap` once, before xkrd starts. It fetches the chain from a web folder that holds `snapshot.json` and `chain.redb` (the `make-snapshot.sh` output, served by any web server):
 
-- The source is the first line of `bootstrap.txt` on the card's XKRCONF partition (the factory station, or your own server), else `BOOTSTRAP_URL` in `/etc/xkr-node/bootstrap.conf`. Neither set: xkrd syncs from the network as before.
+- The source is the first line of `bootstrap.txt` on the card's XKRCONF partition (your own server), else `STATION/snapshot` on a factory test card, else `BOOTSTRAP_URL` in `/etc/xkr-node/bootstrap.conf`. Neither set: xkrd syncs from the network as before.
 - The download resumes after a power cut or a dropped link. The panel's Node page shows progress, speed and time left.
 - The chain goes in place only if its SHA-256 matches `snapshot.json` **and** `xkrd db verify-state` accepts it. That check compares the chain's state hashes with the list built into xkrd, so a server cannot hand out a chain of its own.
 - Any failure removes the partial file and xkrd syncs from the network. The result is kept in `/var/lib/xkr-node/bootstrap-result.json`.
 - `dev/bootstrap-test.sh` tests it on any Linux machine with a local server and a stand-in xkrd (CI runs it).
+
+### Factory test (burn-in)
+Put a file named `FACTORY_TEST` on a freshly written card's XKRCONF partition and boot it in the rack. `xkr-firstboot` notices it and `xkr-factory-test` runs once the node is up. A typical file:
+```
+STATION=http://10.0.0.2:8100
+BURN_MINUTES=60
+```
+Other keys, all optional: `SYNC_MINUTES=90`, `TEMP_MAX=85` (°C), `MIN_LINK=1000` (Mb/s), `MIN_WRITE_MBS=5`, `MIN_READ_MBS=15`, `CARD_MB=256`, `MEM_MB=0` (0 = a quarter of free memory), `REQUIRE_BOOTSTRAP=1`, `AFTER=stay|poweroff`, `KEEP=1` (no clean-up, for debugging).
+
+| Check | Fails on |
+|---|---|
+| power | under-voltage or throttling (`vcgencmd`, Pi only), also after the load test |
+| link | no link, slower than `MIN_LINK`, half duplex |
+| download | the chain did not come from the station (`STATION/snapshot`), a bad checksum or a failed `verify-state` |
+| card | 256 MiB written, read back from the card and compared: wrong data (bad or fake card) or too slow |
+| memory | `memtester` |
+| sync | not in sync with peers within `SYNC_MINUTES`, or a state hash mismatch |
+| burn | every core at 100 % for `BURN_MINUTES`; the hottest sensor reaches `TEMP_MAX` |
+| node after load | xkrd stopped answering or fell out of sync |
+
+- **LEDs:** while it runs they cycle red, green, blue and white, one second each; check every LED by eye. At the end: solid green = passed and the station has the report; slow green blink = passed but the station did not answer; fast red blink = failed.
+- **Report:** `/var/lib/xkr-node/factory-report.json`, `factory-report.json` on XKRCONF (read it on any computer), and a POST to `STATION/api/report`. It has the unit id, board serial, MAC, versions and every check with its value.
+- **After a pass** the node forgets the test so the customer gets a real first start: settings, history, peers and node identity are removed, and so is the first-boot marker, so machine-id, SSH host keys and the TLS certificate are made new on the customer's first boot. `FACTORY_TEST` and `bootstrap.txt` are removed from XKRCONF and the journal is cleared. The synced chain stays. xkrd is stopped, so pulling the power is safe once the LEDs are green.
+- **After a fail** nothing is cleaned up and xkrd keeps running, so the unit can be looked at. Boot it again to repeat the test.
+- `dev/factory-test.sh` tests it on any Linux machine with a made-up `/sys`, a stand-in xkrd and station, and stand-ins for memtester, vcgencmd and systemctl (CI runs it).
 
 ## Developing the panel on a laptop
 ```bash
@@ -246,6 +271,7 @@ The built files in `static/` are what the image ships, so build again after chan
 Licence: the components and theme come from the xkr repo, which is GPL-3.0, so the panel is GPL-3.0 as well. Units sold must come with an offer of the source.
 
 ## Not tested yet (needs real hardware or Linux)
+- The chain bootstrap and the factory test as systemd services on a real card (run as root, XKRCONF mounted, a real 20 GB chain from a station). Both scripts pass their tests on the Pi and in CI with stand-ins.
 - `build-image.sh` and `chroot-setup.sh` haven't run yet: the dev Mac has no loop devices or qemu. Run them first on the ARM64 build machine.
 - Zero 3 SPI: the `spidev1_0` Armbian overlay name, and that `/dev/spidev1.0` appears.
 - Pi 5 LEDs: Adafruit's NeoPixel driver on the RP1 PIO (GPIO10, header pin 19, the same wire as before). It needs `/dev/pio0`, which comes with current Pi 5 firmware and kernel. The driver is 1.0.0rc2, a release candidate. A 3.3 V data line into 5 V WS2812B usually works; a 74AHCT125 level shifter makes it certain.

@@ -138,3 +138,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: dev/bootstrap-test.sh
+
+  factory-test:
+    name: Factory test passes good units, fails bad ones, cleans up
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: dev/factory-test.sh

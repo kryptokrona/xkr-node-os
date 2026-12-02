@@ -4,6 +4,7 @@
 # Runs only while /var/lib/xkr has no chain.redb, so once per card. The source is a folder on
 # a web server holding snapshot.json + chain.redb (producer/make-snapshot.sh makes both):
 #   - XKRCONF/bootstrap.txt     one line, the folder's URL (the factory station, or your own)
+#   - STATION/snapshot from a factory test card (XKRCONF/FACTORY_TEST, see xkr-factory-test)
 #   - BOOTSTRAP_URL in /etc/xkr-node/bootstrap.conf   (the image's default; empty = none)
 #
 # 1. snapshot.json: height, size and SHA-256 of chain.redb; is there room on the card?
@@ -66,6 +67,11 @@ if dev=$(blkid -L "$CFGDEV_LABEL" 2>/dev/null); then
     done
     umount "$m"
   fi; rmdir "$m"
+fi
+FACTORY=${XKR_FACTORY_CONF:-/run/xkr-factory-test.conf}
+if [[ -z "$URL" && -f "$FACTORY" ]]; then
+  st=$(sed -n 's/^[[:space:]]*STATION[[:space:]]*=[[:space:]]*//p' "$FACTORY" | tr -d '\r"'"'"'' | tail -1 | xargs)
+  [[ -n "$st" ]] && URL="${st%/}/snapshot"
 fi
 if [[ -z "$URL" && -f "$CONF/bootstrap.conf" ]]; then
   URL=$(sed -n 's/^BOOTSTRAP_URL=//p' "$CONF/bootstrap.conf" | tail -1 | tr -d '"'"'" | xargs)

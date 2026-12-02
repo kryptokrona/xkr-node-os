@@ -1,0 +1,292 @@
+#!/bin/bash
+# xkr-factory-test (xkr-factory-test.service): the burn-in test of a newly built node.
+#
+# Runs only on a card whose XKRCONF partition holds a file named FACTORY_TEST (xkr-firstboot
+# copies it to /run/xkr-factory-test.conf). Lines of KEY=VALUE, all optional:
+#   STATION=http://10.0.0.2:8100   report there (POST /api/report); the chain comes from
+#                                  STATION/snapshot unless XKRCONF/bootstrap.txt says otherwise
+#   BURN_MINUTES=60  SYNC_MINUTES=90  TEMP_MAX=85  MIN_LINK=1000  MIN_WRITE_MBS=5
+#   MIN_READ_MBS=15  CARD_MB=256  MEM_MB=0 (0: a quarter of free memory)
+#   REQUIRE_BOOTSTRAP=1   the chain must have come from the station (tests download + card)
+#   AFTER=stay|poweroff   after a pass: stay on showing green (default), or power off
+#   KEEP=1                after a pass: skip the clean-up (for debugging a test setup)
+#
+# Steps: power, network link, the chain download (xkr-bootstrap), a card write/read test,
+# memtester, sync with the network, CPU load on every core for BURN_MINUTES while logging
+# temperatures, the node still in sync afterwards. During the test the LEDs cycle red, green,
+# blue and white (check them by eye); at the end solid green = pass and reported, slow green
+# blink = pass but the station did not get the report, fast red blink = fail.
+#
+# The report: /var/lib/xkr-node/factory-report.json, factory-report.json on XKRCONF, and the
+# station. After a pass the node forgets the test: settings, history, peers, machine identity,
+# SSH host keys and TLS certificate go (first boot runs again at the customer), and so do
+# FACTORY_TEST and bootstrap.txt. The synced chain stays. After a fail nothing is cleaned up.
+set -uo pipefail
+CONFF=${XKR_FACTORY_CONF:-/run/xkr-factory-test.conf}
+STATEF=${XKR_FACTORY_STATE:-/run/xkr-factory-test.json}
+ST=${XKR_STATE_DIR:-/var/lib/xkr-node}
+DATA=${XKR_DATA:-/var/lib/xkr}
+CONF=${XKR_CONF:-/etc/xkr-node}
+RPC=${XKR_RPC:-http://127.0.0.1:11898}
+SYS=${XKR_SYS:-/sys}
+SYSTEMCTL=${XKR_SYSTEMCTL:-systemctl}
+JOURNALCTL=${XKR_JOURNALCTL:-journalctl}
+MEMTESTER=${XKR_MEMTESTER:-memtester}
+MIN=${XKR_FACTORY_MINUTE:-60}        # seconds in a "minute" (the tests shorten it)
+CONFDIR=${XKR_CONFDIR:-}              # the XKRCONF partition as a folder (tests); else mounted
+CFGMNT=/run/xkr-factory-conf
+log() { echo "xkr-factory-test: $*"; }
+
+[[ -f "$CONFF" ]] || exit 0
+
+# ---- settings (parsed, never sourced)
+STATION="" BURN_MINUTES=60 SYNC_MINUTES=90 TEMP_MAX=85 MIN_LINK=1000 MIN_WRITE_MBS=5
+MIN_READ_MBS=15 CARD_MB=256 MEM_MB=0 REQUIRE_BOOTSTRAP=1 AFTER=stay KEEP=0
+while IFS= read -r line; do
+  line=${line%$'\r'}; [[ "$line" =~ ^[[:space:]]*([A-Z_]+)[[:space:]]*=[[:space:]]*\"?([^\"]*)\"?[[:space:]]*$ ]] || continue
+  k=${BASH_REMATCH[1]} v=${BASH_REMATCH[2]}
+  case $k in
+    STATION) STATION=$v ;;
+    AFTER) [[ $v == stay || $v == poweroff ]] && AFTER=$v ;;
+    BURN_MINUTES|SYNC_MINUTES|TEMP_MAX|MIN_LINK|MIN_WRITE_MBS|MIN_READ_MBS|CARD_MB|MEM_MB|REQUIRE_BOOTSTRAP|KEEP)
+      [[ $v =~ ^[0-9]{1,5}$ ]] && printf -v "$k" '%s' "$((10#$v))" ;;
+  esac
+done < <(head -c 4096 "$CONFF")
+url_re='^https?://[][A-Za-z0-9._:-]+(/[A-Za-z0-9._~/%-]*)?$'
+if [[ -n "$STATION" && ! $STATION =~ $url_re ]]; then log "STATION is not a usable address: $STATION"; STATION=""; fi
+STATION=${STATION%/}
+
+RES=$(mktemp); trap 'rm -f "$RES"' EXIT
+
+# state key=value ...: progress for the LEDs and the panel (JSON)
+state() {
+  python3 -I - "$STATEF" "$@" <<'PY'
+import json, os, sys, time
+f = sys.argv[1]
+try: d = json.load(open(f))
+except (OSError, ValueError): d = {}
+for kv in sys.argv[2:]:
+    k, _, v = kv.partition("=")
+    d[k] = int(v) if v.lstrip("-").isdigit() else v
+d["updated"] = int(time.time())
+tmp = f + ".tmp"
+with open(tmp, "w") as o: json.dump(d, o)
+os.chmod(tmp, 0o644); os.replace(tmp, f)
+PY
+}
+# rec name pass|fail|skip|info "value" "detail": one line of the report
+rec() {
+  local v=${3-} d=${4-}; v=${v//[$'\t\n']/ } d=${d//[$'\t\n']/ }
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$v" "$d" >> "$RES"
+  log "$1: $2${v:+ ($v)}${d:+ - $d}"
+}
+step() { state "step=$1"; log "---- $1"; }
+rpc_status() { curl -fsS --max-time 10 "$RPC/status" 2>/dev/null; }
+jget() { python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+for k in sys.argv[1].split("."): d=(d or {}).get(k) if isinstance(d,dict) else None
+print("" if d is None else (str(d).lower() if isinstance(d,bool) else d))' "$1"; }
+readf() { tr -d '\0' < "$1" 2>/dev/null; }
+
+with_conf() {   # with_conf CMD...: run CMD with $CD = the XKRCONF folder, mounted read-write
+  if [[ -n "$CONFDIR" ]]; then CD=$CONFDIR "$@"; return; fi
+  local dev; dev=$(blkid -L XKRCONF 2>/dev/null) || { log "no XKRCONF partition"; return 1; }
+  mkdir -p "$CFGMNT"
+  mountpoint -q "$CFGMNT" || mount -t vfat -o rw,noexec,nosuid,nodev,umask=022 "$dev" "$CFGMNT" || return 1
+  CD=$CFGMNT "$@"; local rc=$?
+  sync; umount "$CFGMNT"; return $rc
+}
+
+rm -f "$STATEF"
+state "phase=running" "started=$(date +%s)" "station=${STATION#*://}"
+log "started (burn ${BURN_MINUTES} min, sync limit ${SYNC_MINUTES} min, station ${STATION:-none})"
+
+# ---- 0. what this unit is
+UNIT=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["unit"])' "$ST/unit.json" 2>/dev/null || echo XKR-DEV)
+IF=""; for i in end0 eth0; do [[ -e "$SYS/class/net/$i" ]] && { IF=$i; break; }; done
+MAC=$( [[ -n "$IF" ]] && readf "$SYS/class/net/$IF/address")
+SERIAL=$(readf "$SYS/firmware/devicetree/base/serial-number")
+MODEL=$(readf "$SYS/firmware/devicetree/base/model")
+BOARD=$(sed -n 's/^BOARD=//p' "$CONF/board.env" 2>/dev/null | head -1)
+MEM_TOTAL=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+state "unit=$UNIT"
+
+# ---- 1. power
+step power
+throttled() { vcgencmd get_throttled 2>/dev/null | sed -n 's/^throttled=//p'; }
+if command -v vcgencmd >/dev/null; then
+  t=$(throttled)
+  if [[ "$t" == 0x0 ]]; then rec power pass "$t"
+  else rec power fail "$t" "under-voltage or throttling since boot: check the power supply and cable"; fi
+else rec power skip "" "this board does not report it"; fi
+
+# ---- 2. network link
+step network
+if [[ -z "$IF" ]]; then rec link fail "" "no Ethernet interface"
+else
+  carrier=$(readf "$SYS/class/net/$IF/carrier"); speed=$(readf "$SYS/class/net/$IF/speed"); duplex=$(readf "$SYS/class/net/$IF/duplex")
+  if [[ "$carrier" != 1 ]]; then rec link fail "" "$IF has no link"
+  elif (( ${speed:-0} < MIN_LINK )); then rec link fail "${speed:-?} Mb/s $duplex" "slower than $MIN_LINK Mb/s: cable, port or the board's Ethernet"
+  elif [[ "$duplex" != full ]]; then rec link fail "$speed Mb/s $duplex" "half duplex"
+  else rec link pass "$speed Mb/s $duplex"; fi
+fi
+
+# ---- 3. the chain download (xkr-bootstrap ran before this service)
+step download
+B="$ST/bootstrap-result.json"
+if [[ -f "$B" ]]; then
+  bs=$(jget state < "$B"); sp=$(jget speed < "$B"); why=$(jget reason < "$B")
+  mbs=$(( ${sp:-0} / 1048576 ))
+  if [[ "$bs" == ok ]]; then rec download pass "$mbs MB/s" "$(jget total < "$B") bytes, checksum and xkrd state check passed"
+  else rec download fail "${mbs} MB/s" "$why"; fi
+elif (( REQUIRE_BOOTSTRAP )); then rec download fail "" "no chain was downloaded (no source, or the card already had one)"
+else rec download skip "" "the chain came with the image"; fi
+
+# ---- 4. the card: write, read back, compare
+step card
+out=$(python3 -I - "$DATA/.factory-card-test" "$CARD_MB" <<'PY' 2>&1
+import os, sys, time
+path, mb = sys.argv[1], int(sys.argv[2])
+blk = bytearray(os.urandom(1 << 20))
+def block(i):
+    blk[:8] = i.to_bytes(8, "little"); return blk
+try:
+    t = time.monotonic()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    for i in range(mb): os.write(fd, block(i))
+    os.fsync(fd); w = time.monotonic() - t
+    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED); os.close(fd)   # read from the card, not RAM
+    t = time.monotonic(); bad = 0
+    with open(path, "rb", buffering=0) as f:
+        for i in range(mb):
+            if f.read(1 << 20) != block(i): bad += 1
+    r = time.monotonic() - t
+    print(int(mb / max(w, 1e-3)), int(mb / max(r, 1e-3)), bad)
+finally:
+    try: os.unlink(path)
+    except OSError: pass
+PY
+)
+read -r W R BAD <<<"$out"
+if ! [[ "${BAD:-x}" =~ ^[0-9]+$ ]]; then rec card fail "" "the test did not run: $(tail -1 <<<"$out")"
+elif (( BAD )); then rec card fail "write $W MB/s, read $R MB/s" "$BAD of $CARD_MB MiB read back wrong: bad or fake card"
+elif (( W < MIN_WRITE_MBS || R < MIN_READ_MBS )); then rec card fail "write $W MB/s, read $R MB/s" "slower than $MIN_WRITE_MBS / $MIN_READ_MBS MB/s"
+else rec card pass "write $W MB/s, read $R MB/s" "$CARD_MB MiB"; fi
+
+# ---- 5. memory
+step memory
+if command -v "$MEMTESTER" >/dev/null; then
+  mb=$MEM_MB; (( mb > 0 )) || mb=$(awk '/^MemAvailable:/ {print int($2/1024/4)}' /proc/meminfo)
+  if mo=$("$MEMTESTER" "${mb}M" 1 2>&1); then rec memory pass "${mb} MiB" "of $MEM_TOTAL MiB"
+  else rec memory fail "${mb} MiB" "$(grep -m1 -i fail <<<"$mo" || tail -1 <<<"$mo")"; fi
+else rec memory skip "" "memtester is not installed"; fi
+
+# ---- 6. the node syncs with the network
+step sync
+deadline=$(( $(date +%s) + SYNC_MINUTES * MIN )); t0=$(date +%s); synced=0 s=""
+while (( $(date +%s) <= deadline )); do
+  s=$(rpc_status)
+  if [[ -n "$s" ]]; then
+    [[ $(jget state.mismatch <<<"$s") == true ]] && break
+    state "height=$(jget height <<<"$s")" "network_height=$(jget network_height <<<"$s")"
+    if [[ $(jget synced <<<"$s") == true && $(jget peers.total <<<"$s") -gt 0 ]]; then synced=1; break; fi
+  fi
+  sleep $(( MIN >= 6 ? 10 : 1 ))
+done
+XKRD_VERSION=""; [[ -n "$s" ]] && XKRD_VERSION=$(jget version <<<"$s")
+if [[ -n "$s" && $(jget state.mismatch <<<"$s") == true ]]; then rec sync fail "" "xkrd reports a state hash mismatch"
+elif (( synced )); then rec sync pass "height $(jget height <<<"$s")" "$(( $(date +%s) - t0 )) s, $(jget peers.total <<<"$s") peers"
+elif [[ -z "$s" ]]; then rec sync fail "" "xkrd did not answer"
+else rec sync fail "height $(jget height <<<"$s") of $(jget network_height <<<"$s")" "not in sync after $SYNC_MINUTES min"; fi
+
+# ---- 7. full load on every core, temperatures logged
+step burn
+temp() {   # the hottest thermal zone, in °C
+  local m=0 z v
+  for z in "$SYS"/class/thermal/thermal_zone*/temp; do
+    v=$(readf "$z"); [[ "$v" =~ ^[0-9]+$ ]] && (( v / 1000 > m )) && m=$(( v / 1000 ))
+  done; echo "$m"
+}
+freq() { readf "$SYS/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"; }
+FMAX=$(readf "$SYS/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+T_IDLE=$(temp); T_MAX=$T_IDLE; F_MIN=${FMAX:-0}
+secs=$(( BURN_MINUTES * MIN )); pids=()
+for _ in $(seq "$(nproc)"); do timeout "$secs" sha256sum /dev/zero >/dev/null 2>&1 & pids+=($!); done
+end=$(( $(date +%s) + secs )); every=$(( MIN >= 6 ? MIN / 6 : 1 ))
+while (( $(date +%s) < end )); do
+  sleep "$every"
+  t=$(temp); (( t > T_MAX )) && T_MAX=$t
+  f=$(freq); [[ "$f" =~ ^[0-9]+$ ]] && (( f < F_MIN )) && F_MIN=$f
+  state "temp=$t" "temp_max=$T_MAX" "burn_left=$(( end - $(date +%s) ))"
+done
+wait "${pids[@]}" 2>/dev/null
+fdetail=""; [[ "$FMAX" =~ ^[0-9]+$ ]] && fdetail=", lowest clock $(( F_MIN / 1000 )) of $(( FMAX / 1000 )) MHz"
+if (( T_MAX >= TEMP_MAX )); then rec burn fail "max $T_MAX °C" "hotter than $TEMP_MAX °C: cooling, the case or its fit (idle $T_IDLE °C$fdetail)"
+else rec burn pass "max $T_MAX °C" "$BURN_MINUTES min on $(nproc) cores, idle $T_IDLE °C$fdetail"; fi
+if command -v vcgencmd >/dev/null; then
+  t=$(throttled); [[ "$t" == 0x0 ]] && rec "power under load" pass "$t" || rec "power under load" fail "$t" "under-voltage or throttling during the load test"
+fi
+
+# ---- 8. still a working node after the load
+s=$(rpc_status)
+if [[ -n "$s" && $(jget synced <<<"$s") == true ]]; then rec "node after load" pass "height $(jget height <<<"$s")"
+else rec "node after load" fail "" "xkrd is not answering or not in sync after the load test"; fi
+rec leds info "red, green, blue, white" "cycled during the test: check them by eye"
+
+# ---- the report
+FAILS=$(awk -F'\t' '$2=="fail"' "$RES" | wc -l | tr -d ' ')
+RESULT=$([[ $FAILS == 0 ]] && echo pass || echo fail)
+REPORT="$ST/factory-report.json"
+R_UNIT=$UNIT R_RESULT=$RESULT R_BOARD=$BOARD R_MODEL=$MODEL R_SERIAL=$SERIAL R_MAC=$MAC R_MEM=$MEM_TOTAL \
+R_STARTED=$(jget started < "$STATEF") R_XKRD=$XKRD_VERSION R_NODE=$(cat "$CONF/node-version" 2>/dev/null) \
+R_IMAGE=$(cat "$CONF/image-version" 2>/dev/null) python3 -I - "$RES" "$REPORT" <<'PY'
+import json, os, sys, time
+e = lambda k: os.environ.get("R_" + k, "").strip()
+num = lambda k: int(e(k)) if e(k).isdigit() else 0
+checks = []
+for line in open(sys.argv[1]):
+    n, s, v, d = (line.rstrip("\n").split("\t") + ["", "", ""])[:4]
+    checks.append({"name": n, "status": s, "value": v, "detail": d})
+r = {"unit": e("UNIT"), "result": e("RESULT"), "failed": [c["name"] for c in checks if c["status"] == "fail"],
+     "started": num("STARTED"), "finished": int(time.time()), "board": e("BOARD"), "model": e("MODEL"),
+     "serial": e("SERIAL"), "mac": e("MAC"), "memory_mb": num("MEM"), "node_version": e("NODE"),
+     "image_version": e("IMAGE"), "xkrd": e("XKRD"), "checks": checks}
+json.dump(r, open(sys.argv[2], "w"), indent=1)
+PY
+chmod 644 "$REPORT"
+log "result: $RESULT ($FAILS failed)"
+
+# the card's own copy, readable on any computer
+with_conf sh -c 'cp "$0" "$CD/factory-report.json"' "$REPORT" || log "could not write the report to XKRCONF"
+
+reported=0
+if [[ -n "$STATION" ]]; then
+  for try in 1 2 3 4 5; do
+    if curl -fsS --max-time 20 -H 'Content-Type: application/json' --data-binary @"$REPORT" "$STATION/api/report" >/dev/null; then
+      reported=1; break; fi
+    log "the station did not take the report (try $try of 5)"; sleep $(( try * (MIN >= 6 ? 6 : 0) ))
+  done
+fi
+state "reported=$reported"
+
+if [[ $RESULT == fail ]]; then
+  state "phase=fail" "failed=$(awk -F'\t' '$2=="fail"{printf "%s%s", s, $1; s=","}' "$RES")"
+  log "failed: left as it is for a look (xkrd keeps running; the report says what failed)"
+  exit 0
+fi
+
+# ---- pass: forget the test, so the customer's first start is a first start
+if (( KEEP )); then state "phase=pass"; log "passed; KEEP=1: no clean-up"; exit 0; fi
+step clean-up
+$SYSTEMCTL stop xkr-panel.service xkr-miner.service xkr-update.timer xkr-health.timer xkrd.service 2>/dev/null
+find "$ST" -mindepth 1 -maxdepth 1 ! -name factory-report.json -exec rm -rf {} +   # .firstboot-done too
+find "$DATA" -mindepth 1 -maxdepth 1 ! -name chain.redb -exec rm -rf {} +          # peers, identities
+rm -f "$CONF/xkrd.env" "$CONF/miner.env"
+with_conf sh -c 'cd "$CD" && rm -f FACTORY_TEST FACTORY_TEST.txt factory_test factory_test.txt bootstrap.txt BOOTSTRAP.TXT bootstrap' \
+  || log "could not remove FACTORY_TEST from XKRCONF: remove it before boxing"
+$JOURNALCTL --rotate >/dev/null 2>&1; $JOURNALCTL --vacuum-time=1s >/dev/null 2>&1
+rm -f "$CONFF"; sync
+state "phase=pass"
+log "passed and cleaned up: the next start is the customer's first start"
+if [[ $AFTER == poweroff ]]; then $SYSTEMCTL --no-block poweroff; fi
+exit 0

@@ -15,6 +15,12 @@ What the light shows (colour setting "auto"):
   red pulse                 database check failed (state hash mismatch)
 A fixed colour replaces teal; amber and red still show problems. "off" is always dark.
 
+During the factory test (/run/xkr-factory-test.json), whatever the settings:
+  red, green, blue, white, 1 s each   test running (check every LED shows every colour)
+  solid green                         passed and reported to the station
+  green, slow blink                   passed, but the station did not get the report
+  red, fast blink                     failed
+
 Environment (board.env): XKR_LED_DRIVER=spi|pi5-pio  XKR_LED_COUNT=16  XKR_LED_ORDER=GRB
   spi:     XKR_LED_SPI=/dev/spidev1.0
   pi5-pio: XKR_LED_GPIO=10 (header pin 19)
@@ -39,6 +45,7 @@ COUNT = int(os.environ.get("XKR_LED_COUNT", "16"))
 ORDER = os.environ.get("XKR_LED_ORDER", "GRB")
 RPC = os.environ.get("XKR_RPC", "http://127.0.0.1:11898")
 STATE = Path(os.environ.get("XKR_STATE_DIR", "/var/lib/xkr-node"))
+FACTORY = Path(os.environ.get("XKR_FACTORY_STATE", "/run/xkr-factory-test.json"))
 HZ = 2_400_000
 FPS = 30
 RESET = bytes(48)  # >50 µs low before and after a frame
@@ -48,6 +55,8 @@ COLOURS = {
     "purple": (150, 60, 255), "white": (255, 230, 200),
 }
 AMBER, RED, BLUE, WHITE = (255, 120, 0), (255, 20, 10), (40, 90, 255), (255, 230, 200)
+GREEN = (0, 255, 0)
+TEST_CYCLE = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)]
 
 # spidev ioctls (linux/spi/spidev.h)
 SPI_IOC_WR_MODE = 0x40016B01
@@ -113,7 +122,7 @@ class Status:
     """Polled in the background so a slow RPC never stalls the animation."""
 
     def __init__(self):
-        self.node, self.settings, self.setup_needed = None, {}, False
+        self.node, self.settings, self.setup_needed, self.factory = None, {}, False, None
         threading.Thread(target=self.loop, daemon=True).start()
 
     def loop(self):
@@ -128,7 +137,11 @@ class Status:
             except (OSError, ValueError):
                 self.settings = {}
             self.setup_needed = not (STATE / "auth.json").exists()
-            time.sleep(4)
+            try:
+                self.factory = json.loads(FACTORY.read_text())
+            except (OSError, ValueError):
+                self.factory = None
+            time.sleep(2 if self.factory else 4)
 
 
 def scale(c, k):
@@ -139,7 +152,21 @@ def gamma(k):  # perceived brightness -> PWM
     return k ** 2.2
 
 
+def factory_frame(t, f):
+    on = gamma(0.6)
+    phase = f.get("phase")
+    if phase == "pass":
+        if f.get("reported"):
+            return [scale(GREEN, on)] * COUNT
+        return [scale(GREEN, on if t % 2 < 1 else 0)] * COUNT
+    if phase == "fail":
+        return [scale(RED, on if t % 0.5 < 0.25 else 0)] * COUNT
+    return [scale(TEST_CYCLE[int(t) % len(TEST_CYCLE)], on)] * COUNT
+
+
 def frame(t, st):
+    if st.factory:
+        return factory_frame(t, st.factory)
     s = st.settings
     bright = gamma(max(0, min(100, int(s.get("led_brightness", 40)))) / 100)
     colour = s.get("led_colour", "auto")

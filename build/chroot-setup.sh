@@ -18,7 +18,7 @@ apt-get install -y --no-install-recommends \
   python3 sudo openssl curl ca-certificates iproute2 \
   avahi-daemon libnss-mdns nftables qrencode \
   cloud-guest-utils e2fsprogs dosfstools \
-  openssh-server unattended-upgrades apt-listchanges needrestart
+  openssh-server unattended-upgrades apt-listchanges needrestart memtester
 
 # ---------------------------------------------------------------- users
 id xkr        >/dev/null 2>&1 || useradd --system --home-dir /var/lib/xkr --no-create-home --shell /usr/sbin/nologin xkr
@@ -58,7 +58,8 @@ D
 fi
 
 # ---------------------------------------------------------------- services
-systemctl enable xkr-firstboot.service xkrd.service xkr-panel.service xkr-led.service xkr-update.timer xkr-health.timer
+systemctl enable xkr-firstboot.service xkrd.service xkr-panel.service xkr-led.service xkr-update.timer xkr-health.timer \
+  xkr-factory-test.service   # starts only on a card with FACTORY_TEST on XKRCONF
 # xkr-miner.service and xkr-miner-guard.timer stay off: the owner turns mining on in the panel
 # (xkr-admin apply-mining).
 systemctl enable nftables.service avahi-daemon.service unattended-upgrades.service

@@ -12,6 +12,7 @@
 #
 # Every boot: if the XKRCONF partition holds a file named RESET (made on any computer),
 # do a factory reset: password and settings go, the chain stays, the panel asks for a new password.
+# Every boot: a file named FACTORY_TEST there starts the burn-in test (xkr-factory-test).
 set -uo pipefail
 log() { echo "xkr-firstboot: $*"; }
 
@@ -107,6 +108,18 @@ check_reset() {
   done
 }
 
+check_factory() {   # FACTORY_TEST -> /run/xkr-factory-test.conf (starts xkr-factory-test.service)
+  rm -f /run/xkr-factory-test.conf
+  mount_conf || return 0
+  for f in FACTORY_TEST FACTORY_TEST.txt factory_test factory_test.txt; do
+    if [[ -f "$CFGMNT/$f" ]]; then
+      (umask 077; head -c 4096 "$CFGMNT/$f" > /run/xkr-factory-test.conf)
+      log "FACTORY_TEST file found: the burn-in test runs on this boot"
+      return 0
+    fi
+  done
+}
+
 if [[ ! -e "$MARK" ]]; then
   log "first boot"
   grow_data
@@ -120,5 +133,6 @@ if [[ ! -e "$MARK" ]]; then
   log "first boot done"
 fi
 check_reset
+check_factory
 mountpoint -q "$CFGMNT" && umount "$CFGMNT"
 exit 0

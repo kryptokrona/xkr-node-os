@@ -10,7 +10,7 @@ fails=0
 check() { if [[ "$2" == *"$3"* ]]; then echo "ok    $1"; else echo "FAIL  $1: wanted '$3', got '$2'"; fails=$((fails+1)); fi; }
 
 # the server: 8 MiB of "chain"
-mkdir -p "$T/www/good" "$T/www/badsum"
+mkdir -p "$T/www/good" "$T/www/badsum"; ln -s good "$T/www/snapshot"
 head -c 8388608 /dev/urandom > "$T/www/good/chain.redb"
 sum=$(sha256sum "$T/www/good/chain.redb" | cut -d' ' -f1)
 printf '{"height": 2631400, "top_block_hash": "%s", "bytes": 8388608, "sha256": "%s", "date": "2026-12-02"}\n' "$(printf 'ab%.0s' {1..32})" "$sum" > "$T/www/good/snapshot.json"
@@ -46,6 +46,9 @@ check "  copies snapshot.json"                    "$(ls "$T/n/conf")" 'snapshot.
 
 r=$(run url-from-conf sh -c "echo BOOTSTRAP_URL=http://127.0.0.1:8099/good > $T/n/conf/bootstrap.conf; exec \"\$0\"" )
 check "the URL can come from bootstrap.conf"      "$r" '"state": "ok"'
+
+r=$(run station XKR_FACTORY_CONF="$T/n/factory.conf" sh -c "echo STATION=http://127.0.0.1:8099/ > $T/n/factory.conf; exec \"\$0\"")
+check "a factory test card fetches from STATION/snapshot" "$r" '"state": "ok"'
 
 r=$(run badsum XKR_BOOTSTRAP_URL=http://127.0.0.1:8099/badsum)
 check "a wrong checksum is refused"               "$r" 'checksum mismatch'

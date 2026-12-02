@@ -1,0 +1,15 @@
+[Unit]
+Description=XKR Node factory burn-in test (only with FACTORY_TEST on the XKRCONF partition)
+# xkr-firstboot copies XKRCONF/FACTORY_TEST here; without it this never starts
+ConditionPathExists=/run/xkr-factory-test.conf
+After=network-online.target xkr-firstboot.service xkr-bootstrap.service xkrd.service
+Wants=network-online.target
+
+[Service]
+# simple, not oneshot: the test takes hours and must not hold up the boot
+Type=simple
+ExecStart=/usr/local/sbin/xkr-factory-test
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target
