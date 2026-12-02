@@ -18,6 +18,10 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 # xkr-admin is the boundary.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/xkr-node /run
+# /run/xkr-panel: the graphs' history in RAM; kept across panel restarts (updates), gone at reboot
+RuntimeDirectory=xkr-panel
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes

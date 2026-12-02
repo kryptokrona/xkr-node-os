@@ -243,7 +243,7 @@ HISTORY = collections.deque(maxlen=1440)
 # The graphs survive a panel restart (updates) and a reboot. Every sample goes to /run (RAM, no
 # SD-card wear); the state dir gets a copy every 30 minutes and when the panel stops, so a reboot
 # loses at most the last half hour. About 100 KB for a full day.
-HISTORY_RUN = Path(os.environ.get("XKR_HISTORY_RUN", "/run/xkr-panel-history.json"))
+HISTORY_RUN = Path(os.environ.get("XKR_HISTORY_RUN", "/run/xkr-panel/history.json"))
 HISTORY_DISK = STATE_DIR / "history.json"
 HISTORY_DISK_EVERY = 1800
 _history_disk_t = 0.0
