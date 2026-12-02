@@ -121,6 +121,7 @@ grep -E '^(BOARD|XKR_)[A-Z0-9_]*=' "$HERE/boards/$BOARD.env" | sed 's/[[:space:]
 echo "$BOARD" > "$MNT/etc/xkr-node/board"
 echo "$VERSION" > "$MNT/etc/xkr-node/image-version"
 echo "$VERSION" > "$MNT/etc/xkr-node/node-version"   # node software updates (publish-node.sh) compare with this
+[[ -n "$UPKEY" || ! -f "$HERE/producer/update-pub.pem" ]] || UPKEY="$HERE/producer/update-pub.pem"   # the repository's key
 if [[ -n "$UPKEY" ]]; then install -m 644 "$UPKEY" "$MNT/etc/xkr-node/update-pub.pem"
 else echo "WARNING: no --update-key; in-panel updates stay off on this image" >&2; fi
 grep -q '/OWNER/' "$MNT/etc/xkr-node/update.conf" && echo "WARNING: UPDATE_BASE in rootfs/etc/xkr-node/update.conf is still the placeholder; nodes won't find updates" >&2

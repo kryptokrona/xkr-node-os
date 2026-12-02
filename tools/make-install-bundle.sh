@@ -10,6 +10,7 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/xkr-node-install" "$(dirname "$OUT")"
 cp -R "$HERE/rootfs" "$TMP/xkr-node-install/rootfs"
 echo "${XKR_NODE_VERSION:-local-$(date +%Y.%m.%d)}" > "$TMP/xkr-node-install/VERSION"
+[[ -f "$HERE/producer/update-pub.pem" ]] && install -m 644 "$HERE/producer/update-pub.pem" "$TMP/xkr-node-install/update-pub.pem"
 install -m 755 "$HERE/tools/install-existing.sh" "$TMP/xkr-node-install/install-existing.sh"
 find "$TMP" \( -name '._*' -o -name .DS_Store \) -delete
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 -C "$TMP" -czf "$OUT" xkr-node-install

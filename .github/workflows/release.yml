@@ -1,0 +1,111 @@
+# Publish a signed update to the nodes, from the Actions tab: "Release" > Run workflow.
+#   node: this repository's panel, scripts and services (producer/publish-node.sh)
+#   xkrd: an official github.com/kryptokrona/xkr release (producer/publish-update.sh)
+# Test on beta first (nodes with CHANNEL=beta in update.conf), then stable.
+#
+# The signing key is the secret UPDATE_SIGNING_KEY of the environment "release". Whoever can run
+# this job can ship code to every node, so that environment allows only main and needs an
+# approval (see DEVELOPER.md, "Releasing from GitHub").
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: What to release
+        type: choice
+        options: [node, xkrd]
+        default: node
+      version:
+        description: "Version (node: e.g. 2026.12.10; xkrd: the kryptokrona/xkr tag without v, e.g. 1.0.1)"
+        required: true
+      channel:
+        description: Channel
+        type: choice
+        options: [beta, stable]
+        default: beta
+      notes:
+        description: Release notes the panel shows (one or two short sentences)
+        required: false
+
+concurrency:
+  group: release-manifest     # one manifest per channel: never edit it twice at once
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KIND: ${{ inputs.kind }}
+      VERSION: ${{ inputs.version }}
+      CHANNEL: ${{ inputs.channel }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the inputs
+        run: |
+          [[ "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]{0,39}$ ]] || { echo "::error::bad version: $VERSION"; exit 1; }
+          [[ ${#NOTES} -le 500 ]] || { echo "::error::notes are longer than 500 characters"; exit 1; }
+          if [[ "$KIND" == node ]] && git ls-remote --exit-code --tags origin "refs/tags/node-$VERSION" >/dev/null; then
+            echo "::error::node-$VERSION was released before; pick a new version"; exit 1
+          fi
+
+      - name: Signing key
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          [[ -n "$KEY" ]] || { echo "::error::the release environment has no UPDATE_SIGNING_KEY secret"; exit 1; }
+          [[ -f producer/update-pub.pem ]] || { echo "::error::producer/update-pub.pem (the public key in the images) is missing"; exit 1; }
+          (umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/update-key.pem")
+          # the secret must be the private half of the committed public key
+          diff <(openssl pkey -in "$RUNNER_TEMP/update-key.pem" -pubout) producer/update-pub.pem >/dev/null \
+            || { echo "::error::UPDATE_SIGNING_KEY does not match producer/update-pub.pem"; exit 1; }
+          printf 'UPDATE_REPO=%s\nXKR_UPDATE_KEY=%s\nXKR_UPDATE_PUB=%s\n' \
+            "$GITHUB_REPOSITORY" "$RUNNER_TEMP/update-key.pem" "$GITHUB_WORKSPACE/producer/update-pub.pem" > "$RUNNER_TEMP/publish.conf"
+
+      - uses: actions/setup-node@v4
+        if: inputs.kind == 'node'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel-ui/package-lock.json
+
+      - name: Panel dependencies
+        if: inputs.kind == 'node'
+        working-directory: panel-ui
+        run: npm ci
+
+      - name: Publish node software
+        if: inputs.kind == 'node'
+        run: producer/publish-node.sh "$VERSION" --channel "$CHANNEL" --notes "$NOTES" --conf "$RUNNER_TEMP/publish.conf"
+
+      - name: Publish xkrd
+        if: inputs.kind == 'xkrd'
+        run: producer/publish-update.sh "$VERSION" --channel "$CHANNEL" --notes "$NOTES" --conf "$RUNNER_TEMP/publish.conf"
+
+      - name: Tag the released commit
+        if: inputs.kind == 'node'
+        run: |
+          git tag "node-$VERSION" "$GITHUB_SHA"
+          git push origin "node-$VERSION"
+
+      - name: Forget the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/update-key.pem"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Published $KIND $VERSION to $CHANNEL"
+            echo
+            echo "Manifest: https://github.com/$GITHUB_REPOSITORY/releases/download/$CHANNEL/manifest.json"
+            echo
+            echo "Nodes on $CHANNEL find it tonight, or at once with System › Check now."
+          } >> "$GITHUB_STEP_SUMMARY"

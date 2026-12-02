@@ -1,5 +1,7 @@
 # keys and per-maker details: never in the repository
 *.pem
+# the public half of the update key is public (it is in every image)
+!producer/update-pub.pem
 *.key
 producer/card.conf
 *.wallet

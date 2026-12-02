@@ -102,7 +102,28 @@ Everything in `rootfs/` updates the same way, through a `node` part in the same 
 - Machines set up with `install-existing.sh` (`XKR_KEEP_SSH=1`) keep their SSH: the sshd drop-in is left out and the firewall keeps port 22 open.
 - Every replaced file is backed up first (`/var/lib/xkr-node-update/backup.tar`, plus the list of added files). Then systemd is reloaded, and the firewall, avahi, the LED service and any changed running unit are restarted; the panel always is. If the panel doesn't answer within 90 s, or a restarted xkrd isn't healthy, the old files come back and the version is remembered as failed (the nightly run skips it; the owner can still install it).
 
-### Publishing an update (producer)
+### Releasing from GitHub
+Updates are published from the repository's **Actions** tab: **Release › Run workflow**. Choose:
+- **kind:** `node` (this repository: panel, scripts, services) or `xkrd` (an official [kryptokrona/xkr](https://github.com/kryptokrona/xkr) release)
+- **version:** for node software, a new version such as `2026.12.10`; for xkrd, the tag without `v`
+- **channel:** `beta` first (your own test nodes), then the same version again to `stable`
+- **notes:** one or two sentences; the panel shows them next to Install
+
+The workflow (`.github/workflows/release.yml`) runs `publish-node.sh` or `publish-update.sh` on GitHub, signs with the key in the `release` environment, uploads to the channel's release, and tags a node release as `node-<version>`. The very first release on a channel must be an xkrd one: the node part is added to an existing manifest.
+
+**Who can release = who can ship code to every node.** The signing key is a GitHub secret, so the `release` environment must be protected. One-time setup:
+1. On a computer you trust, outside the repository: `producer/sign-release.sh keygen`. This makes `update-key.pem` (private) and `update-pub.pem`.
+2. Commit `update-pub.pem` as `producer/update-pub.pem`. Images (`build-image.sh`) and install bundles take it from there; a node update can never replace it.
+3. Repository **Settings › Environments › New environment** `release`:
+   - **Required reviewers:** yourself (every release waits for your approval)
+   - **Deployment branches:** `main` only
+4. Store the private key in that environment, then move `update-key.pem` to an offline backup (a USB stick in a drawer). Without it no node can ever be updated again, short of reflashing.
+   ```bash
+   gh secret set UPDATE_SIGNING_KEY --env release --repo kryptokrona/xkr-node-os < update-key.pem
+   ```
+Org owners of `kryptokrona` can change environments and secrets too; they are trusted with releases as much as you are.
+
+### Publishing from a laptop (the same scripts, by hand)
 1. **Once:** `producer/sign-release.sh keygen`. Keep `update-key.pem` offline, and build images with `--update-key update-pub.pem`.
 2. **Once:** pick the public GitHub repository whose releases hold the manifests and packages (this repository's own releases work: nodes download without logging in). Put it in `producer/publish.conf` (`UPDATE_REPO`) and in `rootfs/etc/xkr-node/update.conf` (`UPDATE_BASE`). Log in with `gh auth login`.
 3. **Per release**, test first:

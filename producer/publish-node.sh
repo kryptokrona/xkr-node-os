@@ -95,7 +95,10 @@ if (( DRY )); then
   echo "dry run: package + signed manifest in out/publish-dry-run/, nothing uploaded (channel would be $CHANNEL)"
   exit 0
 fi
-gh release view "$CHANNEL" --repo "$UPDATE_REPO" >/dev/null 2>&1 || die "release $CHANNEL does not exist in $UPDATE_REPO"
+gh release view "$CHANNEL" --repo "$UPDATE_REPO" >/dev/null 2>&1 \
+  || gh release create "$CHANNEL" --repo "$UPDATE_REPO" --title "XKR Node updates: $CHANNEL" \
+       --notes "Signed update manifest and packages for nodes on the $CHANNEL channel." \
+       $([[ "$CHANNEL" == beta ]] && echo --prerelease)
 gh release upload "$CHANNEL" "$NAME" --clobber --repo "$UPDATE_REPO"       # the package before the manifest that names it
 gh release upload "$CHANNEL" manifest.json manifest.json.sig --clobber --repo "$UPDATE_REPO"
 echo "published node software $VER to $CHANNEL"

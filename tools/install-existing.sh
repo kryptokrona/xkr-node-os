@@ -88,6 +88,7 @@ if [[ $UPGRADE == 1 ]]; then
     if head -1 "$f" | grep -q python; then python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f"
     else bash -n "$f"; fi || die "$(basename "$f") does not parse"
   done
+  [[ -f "$CONF/update-pub.pem" || ! -f "$HERE/update-pub.pem" ]] || install -m 644 "$HERE/update-pub.pem" "$CONF/update-pub.pem"
   CHANGED=$(cd "$NEW" && find . -type f | sed 's|^\./||' | while read -r f; do cmp -s "/$f" "$NEW/$f" || echo "$f"; done)
   if [[ -z "$CHANGED" ]]; then echo "nothing changed"; echo "$VER" > "$CONF/node-version"; exit 0; fi
   echo "$CHANGED" | sed 's/^/  /'
@@ -200,6 +201,7 @@ esac
 echo "# $BOARD_NAME" >> "$CONF/board.env"
 echo "$BOARD" > "$CONF/board"
 echo "installed-$(date +%Y.%m.%d)" > "$CONF/image-version"
+[[ -f "$CONF/update-pub.pem" || ! -f "$HERE/update-pub.pem" ]] || install -m 644 "$HERE/update-pub.pem" "$CONF/update-pub.pem"   # signed updates
 cat "$HERE/VERSION" 2>/dev/null > "$CONF/node-version" || echo "local-$(date +%Y.%m.%d)" > "$CONF/node-version"
 
 # The firewall of the image, plus SSH from anywhere (it was reachable before; locking the owner
