@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- CE marking, converted 1:1 from CE.ai in the European Commission's "CE marking - vector and bitmap
+     images" (https://single-market-economy.ec.europa.eu/single-market/ce-marking_en). Only the filled
+     letter paths ("lettre" layer) are kept; the construction circles are left out. Coordinates are the
+     original points with y flipped. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="111 91 840 600">
+<path d="M951,689.52 L951,598.87 C941.2,600.28 931.19,601 921,601 C820.46,601 736.43,530.36 715.83,436 L891,436 L891,346 L715.83,346 C736.43,251.64 820.46,181 921,181 C931.19,181 941.2,181.72 951,183.12 L951,92.48 C941.13,91.5 931.13,91 921,91 C755.31,91 621,225.31 621,391 C621,556.69 755.31,691 921,691 C931.13,691 941.13,690.5 951,689.52 Z M111,391 C111,556.69 245.31,691 411,691 C421.81,691 432.49,690.43 443,689.32 L443,598.58 C432.57,600.18 421.88,601 411,601 C295.02,601 201,506.98 201,391 C201,275.02 295.02,181 411,181 C421.88,181 432.57,181.82 443,183.42 L443,92.68 C432.49,91.57 421.81,91 411,91 C245.31,91 111,225.31 111,391 Z"/>
+</svg>

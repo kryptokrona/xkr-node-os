@@ -1,0 +1,138 @@
+#!/usr/bin/python3 -IS
+"""xkr-miner-guard (xkr-miner-guard.timer, every 20 s while mining is on): the node comes first.
+
+Nothing stays in memory between runs. Each run reads xkrd's /status and the thermal zones, then
+freezes xkr-miner.service (systemd's cgroup freezer: no CPU, resumes instantly, nothing restarts)
+while
+  - the node is not synchronized (or not answering),
+  - xkrd's p2pool or its stratum server is not running, or
+  - the hottest thermal zone is at 70 C or more (it thaws below 62 C),
+and thaws it otherwise.
+
+The miner's own figures: xkr-miner --log-json writes a status line every 10 s to
+/run/xkr-miner.out (tmpfs, never the SD card). Each run reads the newest line and empties the
+file, so it stays a few hundred bytes. xkrd's p2pool counts every miner on its stratum, and a
+public node opens that to anyone, so its totals are not this board's.
+
+What it saw goes to /run/xkr-miner.state for the panel, one JSON line:
+  {"state": "mining|waiting|paused|error", "reason": "", "temp_c": 58.1, "hashrate": 151.2,
+   "accepted": 12, "rejected": 0, "seen": 1795919210, "updated": 1795919216}
+"""
+import json
+import os
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+UNIT = "xkr-miner.service"
+RPC = os.environ.get("XKR_RPC", "http://127.0.0.1:11898")
+OUT = Path(os.environ.get("XKR_MINER_STATE", "/run/xkr-miner.state"))
+REPORTS = Path(os.environ.get("XKR_MINER_OUTPUT", "/run/xkr-miner.out"))
+THERMAL = Path(os.environ.get("XKR_THERMAL", "/sys/class/thermal"))
+SYSTEMCTL = os.environ.get("XKR_SYSTEMCTL", "systemctl")
+HOT, COOL = 70.0, 62.0
+NOT_RUNNING = "the miner is not running (see Logs)"
+STALE = 45  # seconds without a status line from a running miner (it writes one every 10 s)
+
+
+def temperature():
+    temps = []
+    for p in THERMAL.glob("thermal_zone*/temp"):
+        try:
+            temps.append(int(p.read_text()) / 1000)
+        except (OSError, ValueError):
+            pass
+    return round(max(temps), 1) if temps else None
+
+
+def node_status():
+    try:
+        with urllib.request.urlopen(RPC + "/status", timeout=5) as r:
+            return json.loads(r.read())
+    except Exception:
+        return {}
+
+
+def miner_report():
+    """The newest status line the miner wrote since the last run (or None); empties the file.
+    Only the tail is read, so a file that grew while the guard was stopped costs nothing."""
+    try:
+        with open(REPORTS, "r+b") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 4096))
+            lines = f.read().splitlines()
+            f.truncate(0)  # the miner appends (O_APPEND), so it carries on at the start
+    except OSError:
+        return None
+    for raw in reversed(lines):
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue  # the first, cut line of the tail
+        if isinstance(e, dict) and "hashrate" in e:
+            return e
+    return None
+
+
+def systemctl(*args):
+    return subprocess.run([SYSTEMCTL, *args], capture_output=True, text=True).stdout.strip()
+
+
+def main():
+    try:
+        prev = json.loads(OUT.read_text())
+    except (OSError, ValueError):
+        prev = {}
+    temp = temperature()
+    node = node_status()
+    p2pool = node.get("p2pool") or {}
+
+    hot = temp is not None and (temp >= HOT or (prev.get("reason") == "hot" and temp >= COOL))
+    if hot:
+        reason = "hot"
+    elif node.get("synced") is not True:
+        reason = "syncing"
+    elif p2pool.get("state") != "running" or not p2pool.get("stratum"):
+        reason = "p2pool"  # p2pool waiting for the node, starting, stopped, or its stratum is off
+    else:
+        reason = ""
+
+    now = int(time.time())
+    figures = {k: prev.get(k) for k in ("hashrate", "accepted", "rejected", "seen", "mining")}
+    report = miner_report()
+    if report:
+        figures.update(hashrate=report.get("hashrate"), accepted=report.get("accepted", 0),
+                       rejected=report.get("rejected", 0), mining=report.get("mining") is True,
+                       seen=report.get("time") or now)
+
+    active, freezer = (systemctl("show", "-p", "ActiveState,FreezerState", "--value", UNIT).split() + ["", ""])[:2]
+    if reason:
+        if freezer != "frozen" and active == "active":
+            systemctl("freeze", UNIT)
+        state = "paused"
+    else:
+        if freezer == "frozen":
+            systemctl("thaw", UNIT)
+            figures["seen"] = now  # give it the next 45 s to report again
+        if prev.get("reason") == NOT_RUNNING and not report:
+            figures["seen"] = now  # restarted since the last run: it gets 45 s to report
+        if active != "active":
+            state, reason = "error", NOT_RUNNING
+        elif not figures["seen"]:
+            figures["seen"] = now  # just started: it gets 45 s to report
+            state, reason = "waiting", "starting"
+        elif now - figures["seen"] > STALE:
+            state, reason = "error", "the miner has stopped reporting (see Logs)"
+        elif not figures["mining"]:
+            state, reason = "waiting", "connecting to p2pool"
+        else:
+            state = "mining"
+
+    tmp = OUT.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"state": state, "reason": reason, "temp_c": temp, **figures, "updated": now}))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, OUT)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,3 @@
+# The LED daemon drives the WS2812B strip: SPI MOSI on the Zero 3, RP1 PIO on the Pi 5.
+SUBSYSTEM=="spidev", GROUP="xkr-led", MODE="0660"
+SUBSYSTEM=="*-pio", GROUP="xkr-led", MODE="0660"

@@ -1,0 +1,20 @@
+# keys and per-maker details: never in the repository
+*.pem
+*.key
+producer/card.conf
+*.wallet
+.env
+.env.*
+# build output and local state
+out/
+dev/state/
+node_modules/
+panel-ui/rootfs/
+panel-ui/.svelte-kit/
+__pycache__/
+*.pyc
+# OS and sync-tool noise
+.DS_Store
+._*
+* 2
+* 2.*

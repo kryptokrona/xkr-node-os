@@ -1,0 +1,12 @@
+[Unit]
+Description=XKR Node: daily xkrd update check
+
+[Timer]
+# once a night, at a random time between 02:00 and 06:00 so nodes don't all update at once;
+# a node that was off catches up after boot
+OnCalendar=*-*-* 02:00
+RandomizedDelaySec=4h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

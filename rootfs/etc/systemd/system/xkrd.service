@@ -1,0 +1,58 @@
+[Unit]
+Description=Kryptokrona node (xkrd)
+Documentation=https://github.com/kryptokrona/xkr
+After=network-online.target xkr-firstboot.service var-lib-xkr.mount
+Wants=network-online.target
+Requires=xkr-firstboot.service
+RequiresMountsFor=/var/lib/xkr
+# never give up restarting (RestartSec=10 keeps it from spinning)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=xkr
+Group=xkr
+# /etc/xkr-node/xkrd.env is written by `xkr-admin apply-settings` from the panel settings.
+# Board defaults (database cache) come from /etc/xkr-node/board.env.
+EnvironmentFile=/etc/xkr-node/board.env
+EnvironmentFile=-/etc/xkr-node/xkrd.env
+ExecStart=/opt/xkr/current/xkrd --data-dir /var/lib/xkr --db-cache-mb ${XKR_DB_CACHE_MB} --no-console --log-json $XKRD_ARGS
+# SIGTERM is xkrd's clean shutdown; give the database time to flush.
+KillSignal=SIGTERM
+TimeoutStopSec=120
+# Always: a crash, a kill or an unexpected clean exit all bring it back. `systemctl stop`
+# (updates, reset, shutdown) still stops it. A hang is caught by xkr-health.timer.
+Restart=always
+RestartSec=10
+# The SD card is the database's home: keep the node from being killed for memory before
+# anything else, and keep its writes from starving the panel.
+OOMScoreAdjust=-200
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/xkr
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=XKR Node first boot and reset check
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service
+Before=xkrd.service xkr-panel.service xkr-led.service ssh.service avahi-daemon.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Every boot: first boot work runs once (marker file); the RESET check runs each time.
+ExecStart=/usr/local/sbin/xkr-firstboot
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

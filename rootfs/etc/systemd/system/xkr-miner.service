@@ -1,0 +1,63 @@
+[Unit]
+Description=XKR spare-power miner into the node's p2pool (opt-in from the panel)
+After=xkrd.service
+# Enabled and disabled only by `xkr-admin apply-mining`; miner.env exists only while mining is on.
+# xkr-miner-guard.timer freezes it while the node syncs, p2pool is down or the board runs hot.
+ConditionPathExists=/etc/xkr-node/miner.env
+
+[Service]
+Type=simple
+User=xkr-miner
+Group=xkr-miner
+EnvironmentFile=/etc/xkr-node/miner.env
+# xkrd's p2pool pays every miner to the node's payout address: the login is only a name (%H, the
+# host name) plus a fixed share difficulty (p2pool's auto-difficulty starts at 500 000).
+ExecStart=/opt/xkr/current/xkr-miner --pool stratum+tcp://127.0.0.1:3333 --pool-user %H+3000 --pool-pass x --rig-id %H --threads ${MINER_THREADS} --log-json
+Restart=always
+RestartSec=30
+
+# Bare minimum: the miner keeps nothing but its hash scratchpads (256 KB per thread).
+# Its status line (JSON, every 10 s) goes to RAM (/run), not the SD card; xkr-miner-guard reads
+# the newest and empties the file every 20 s. These are this miner's own figures: xkrd's p2pool
+# totals count every miner on its stratum, which a public node opens to anyone.
+# Warnings and errors go to the journal.
+StandardOutput=append:/run/xkr-miner.out
+StandardError=journal
+Environment=RUST_LOG=warn
+# glibc: one malloc arena instead of one per thread
+Environment=MALLOC_ARENA_MAX=1
+MemoryHigh=24M
+MemoryMax=32M
+MemorySwapMax=0
+
+# The node always comes first: idle CPU class, lowest I/O class, first to go if memory runs out.
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+OOMScoreAdjust=1000
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Only this node: p2pool's stratum on 127.0.0.1.
+IPAddressAllow=localhost
+IPAddressDeny=any
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

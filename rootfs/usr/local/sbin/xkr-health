@@ -1,0 +1,35 @@
+#!/bin/bash
+# xkr-health (xkr-health.timer, every 2 minutes): restart xkrd if it runs but no longer answers.
+# A crash is handled by systemd itself (Restart=always in xkrd.service); this catches a hang.
+#
+# xkrd counts as hung after 3 checks in a row (about 6 minutes) where /status gives no answer
+# within 20 s. It is left alone while it starts (first 5 minutes) and while an update runs.
+set -uo pipefail
+RPC=${XKR_RPC:-http://127.0.0.1:11898}
+FAILS=${XKR_HEALTH_FAILS:-/run/xkr-health.fails}
+LOCK=${XKR_UPDATE_LOCK:-/run/xkr-update.lock}
+UPTIME=${XKR_UPTIME_FILE:-/proc/uptime}
+LIMIT=3
+log() { echo "xkr-health: $*"; }
+
+systemctl is-active --quiet xkrd || { rm -f "$FAILS"; exit 0; }       # stopped on purpose, or systemd is on it
+flock -n "$LOCK" true || { log "update running, skipped"; exit 0; }
+
+since=$(systemctl show xkrd -p ActiveEnterTimestampMonotonic --value)
+now=$(awk '{printf "%d", $1 * 1000000}' "$UPTIME")
+(( now - since < 300000000 )) && { rm -f "$FAILS"; exit 0; }           # still starting
+
+if curl -fs --max-time 20 "$RPC/status" >/dev/null; then
+  rm -f "$FAILS"
+  exit 0
+fi
+
+n=$(( $(cat "$FAILS" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$FAILS"
+if (( n < LIMIT )); then
+  log "xkrd did not answer ($n of $LIMIT)"
+  exit 0
+fi
+rm -f "$FAILS"
+log "xkrd did not answer $LIMIT times in a row: restarting it"
+systemctl restart xkrd

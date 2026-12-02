@@ -1,0 +1,513 @@
+#!/bin/bash
+# xkr-admin: the only root entry point of the web panel (sudoers.d/xkr-panel).
+# Every command is fixed; the panel's inputs are checked again here, since the panel user is
+# the less trusted side.
+#
+#   apply-settings          settings.json -> /etc/xkr-node/xkrd.env, restart xkrd if changed
+#   apply-mining            settings.json -> /etc/xkr-node/miner.env, xkr-miner on/off/restart
+#   restart-node | reboot | poweroff
+#   renew-invite            new private-node secret (old invites stop working)
+#   ssh-enable <pubkey> | ssh-disable
+#   update-check            fetch the signed manifest -> update-state.json, print it
+#   update-apply            signed xkrd update with automatic rollback
+#   node-update-apply       signed node-software update (panel, scripts, units), detached, with rollback
+#   auto-update             (xkr-update.timer) check; install both if the owner left auto-update on
+#   factory-reset           password, settings, node identity -> gone; chain kept
+set -euo pipefail
+
+# The panel runs sandboxed (read-only /etc). Run the real work as a transient unit, outside
+# that sandbox, and pass its output back.
+if [[ -z "${XKR_ADMIN_UNIT:-}" && -d /run/systemd/system ]]; then
+  exec systemd-run --quiet --wait --pipe --collect --service-type=exec \
+    -p User=root -E XKR_ADMIN_UNIT=1 /usr/local/sbin/xkr-admin "$@"
+fi
+
+STATE=/var/lib/xkr-node
+CONF=/etc/xkr-node
+DATA=/var/lib/xkr
+OPT=/opt/xkr
+# shellcheck source=/dev/null
+. "$CONF/board.env"
+# shellcheck source=/dev/null
+[[ -f "$CONF/update.conf" ]] && . "$CONF/update.conf"
+
+die() { echo "$*" >&2; exit 1; }
+json_get() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d.get(sys.argv[2], sys.argv[3]); print(str(v).lower() if isinstance(v,bool) else v)' "$@"; }
+
+apply_settings() {
+  local s="$STATE/settings.json" mode hugin payout args
+  [[ -f "$s" ]] || s=/dev/null
+  local pubname="" p2pool=default
+  if [[ "$s" == /dev/null ]]; then mode=public; hugin=true; payout=""; else
+    mode=$(json_get "$s" mode public)
+    hugin=$(json_get "$s" hugin true)
+    payout=$(json_get "$s" hugin_payout "")
+    pubname=$(json_get "$s" public_name "")
+    p2pool=$(json_get "$s" p2pool default)
+  fi
+  # p2pool: the panel switch, else the board default (off on 1 GB boards)
+  if [[ "$p2pool" == default ]]; then [[ "${XKR_P2POOL:-0}" == 1 ]] && p2pool=true || p2pool=false; fi
+  [[ "$mode" == public || "$mode" == private ]] || die "bad mode"
+  [[ -z "$payout" || "$payout" =~ ^(SEKR|Xkr)[1-9A-HJ-NP-Za-km-z]{80,110}$ ]] || die "bad address"
+  [[ -z "$pubname" || "$pubname" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "bad public name"
+
+  args="--node"
+  [[ "$hugin" == true ]] && args+=" --hugin"
+  [[ "$p2pool" == true ]] && args+=" --p2pool"
+  # the payout address is used by the relay and p2pool (relay fees arrive only through p2pool)
+  [[ -n "$payout" && ( "$hugin" == true || "$p2pool" == true ) ]] && args+=" --hugin-payout $payout"
+  if [[ "$mode" == private ]]; then
+    args+=" --private"               # RPC stays on 127.0.0.1; wallets use the invite
+  else
+    # Public node: every service listens on all interfaces, so the owner only has to forward
+    # the ports on the router (P2P 11897 always listens on 0.0.0.0):
+    #   RPC 11898 for wallets, p2pool stratum 3333 for miners, p2pool sidechain 37889.
+    local h; h=$(hostname)
+    args+=" --rpc-bind-ip 0.0.0.0 --rpc-allowed-host $h.local --rpc-allowed-host $h"
+    [[ -n "$pubname" ]] && args+=" --rpc-allowed-host $pubname"   # e.g. a dynamic-DNS name
+    if [[ "$args" == *--p2pool* ]]; then
+      args+=" --p2pool-stratum 0.0.0.0:3333 --p2pool-p2p 0.0.0.0:37889"
+    fi
+  fi
+
+  local new="# written by xkr-admin apply-settings from $STATE/settings.json
+XKRD_ARGS=\"$args\""
+  if [[ ! -f "$CONF/xkrd.env" ]] || [[ "$(cat "$CONF/xkrd.env")" != "$new" ]]; then
+    printf '%s\n' "$new" > "$CONF/xkrd.env.tmp" && mv "$CONF/xkrd.env.tmp" "$CONF/xkrd.env"
+    if systemctl is-active --quiet xkrd; then systemctl restart xkrd; fi
+    echo "applied: $args"
+  else
+    echo "unchanged"
+  fi
+}
+
+# Spare-power mining (xkr-miner.service, paused by xkr-miner-guard.timer) into this node's p2pool. p2pool pays every
+# miner on it to the node's payout address, so mining needs p2pool on and a payout address.
+apply_mining() {
+  local s="$STATE/settings.json" on=false threads=1 payout="" p2pool=default
+  if [[ -f "$s" ]]; then
+    on=$(json_get "$s" mining false)
+    threads=$(json_get "$s" mining_threads 1)
+    payout=$(json_get "$s" hugin_payout "")
+    p2pool=$(json_get "$s" p2pool default)
+  fi
+  if [[ "$p2pool" == default ]]; then [[ "${XKR_P2POOL:-0}" == 1 ]] && p2pool=true || p2pool=false; fi
+  if [[ "$on" != true ]]; then
+    systemctl disable --now xkr-miner-guard.timer xkr-miner.service >/dev/null 2>&1 || true
+    rm -f "$CONF/miner.env" /run/xkr-miner.state /run/xkr-miner.out
+    echo "mining off"; return
+  fi
+  local max=$(( $(nproc) / 2 )); (( max >= 1 )) || max=1
+  [[ "$threads" =~ ^[0-9]+$ ]] && (( threads >= 1 && threads <= max )) || die "threads must be 1..$max"
+  [[ "$p2pool" == true ]] || die "mining needs p2pool on"
+  [[ "$payout" =~ ^(SEKR|Xkr)[1-9A-HJ-NP-Za-km-z]{80,110}$ ]] || die "mining needs a payout address"
+  local new="# written by xkr-admin apply-mining from $STATE/settings.json
+MINER_THREADS=$threads"
+  if [[ "$(cat "$CONF/miner.env" 2>/dev/null)" != "$new" ]]; then
+    printf '%s\n' "$new" > "$CONF/miner.env.tmp" && mv "$CONF/miner.env.tmp" "$CONF/miner.env"
+    systemctl enable xkr-miner.service xkr-miner-guard.timer >/dev/null 2>&1
+    systemctl thaw xkr-miner.service >/dev/null 2>&1 || true
+    systemctl restart xkr-miner.service
+    systemctl restart xkr-miner-guard.timer
+    echo "mining on: $threads thread(s)"
+  else
+    systemctl enable --now xkr-miner.service xkr-miner-guard.timer >/dev/null 2>&1
+    echo "unchanged"
+  fi
+}
+
+renew_invite() {
+  systemctl stop xkrd
+  rm -f "$DATA/hyper-private.json"     # xkrd makes a new secret on the next --private start
+  systemctl start xkrd
+  echo "new invite: it appears in the panel once the node has announced it (about a minute)"
+}
+
+ssh_enable() {
+  local key="${1:-}"
+  [[ "$key" =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa)\ [A-Za-z0-9+/=]{60,800}(\ [A-Za-z0-9_.@+-]{0,64})?$ ]] || die "bad key"
+  install -d -m 700 -o xkr-admin -g xkr-admin /home/xkr-admin/.ssh
+  printf '%s\n' "$key" > /home/xkr-admin/.ssh/authorized_keys
+  chown xkr-admin:xkr-admin /home/xkr-admin/.ssh/authorized_keys
+  chmod 600 /home/xkr-admin/.ssh/authorized_keys
+  systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd
+  echo "ssh on for xkr-admin"
+}
+
+ssh_disable() {
+  rm -f /home/xkr-admin/.ssh/authorized_keys
+  # XKR_KEEP_SSH=1 (board.env): a machine the owner also uses by SSH (tools/install-existing.sh)
+  # keeps its SSH server; only the panel's key goes.
+  if [[ "${XKR_KEEP_SSH:-0}" == 1 ]]; then echo "ssh key removed (SSH itself stays on)"; return; fi
+  systemctl disable --now ssh >/dev/null 2>&1 || systemctl disable --now sshd >/dev/null 2>&1 || true
+  echo "ssh off"
+}
+
+# ---------------------------------------------------------------- updates
+# update.conf: UPDATE_BASE + CHANNEL -> $UPDATE_BASE/$CHANNEL/manifest.json (and .sig next to it),
+# or UPDATE_URL for the full manifest address. producer/publish-update.sh makes and uploads both.
+# The manifest is signed with the producer's Ed25519 key; the public key ships in the image as
+# /etc/xkr-node/update-pub.pem. Manifest:
+#   {"version":"1.0.1","target":"aarch64-unknown-linux-gnu","url":"https://…tar.gz",
+#    "sha256":"…","seq":1767225600,"notes":"…"}
+# seq rises with every release; a node never accepts a lower one (a replayed old manifest
+# can't roll it back to an old xkrd).
+UPDATE_URL=${UPDATE_URL:-${UPDATE_BASE:+$UPDATE_BASE/${CHANNEL:-stable}/manifest.json}}
+USTATE="$STATE/update-state.json"
+current_version() { readlink "$OPT/current" | sed 's|.*/||'; }
+
+# update-state.json: what the panel shows. Readable by the panel, written only here.
+ustate() {  # ustate key=json-value ...   (merged into the file)
+  python3 -I - "$USTATE" "$@" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+try: s = json.load(open(p))
+except (OSError, ValueError): s = {}
+for kv in sys.argv[2:]:
+    k, _, v = kv.partition("=")
+    s[k] = json.loads(v)
+tmp = p + ".tmp"
+with open(tmp, "w") as f: json.dump(s, f, indent=1)
+os.chmod(tmp, 0o644); os.replace(tmp, p)
+PY
+}
+ustate_get() { python3 -I -c 'import json,sys
+try: s=json.load(open(sys.argv[1]))
+except (OSError,ValueError): s={}
+v=s.get(sys.argv[2], json.loads(sys.argv[3])); print(json.dumps(v))' "$USTATE" "$1" "$2"; }
+jstr() { python3 -I -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
+
+fetch_manifest() {
+  [[ -n "${UPDATE_URL:-}" && "$UPDATE_URL" != */OWNER/* ]] || die "no update server configured (UPDATE_BASE in update.conf)"
+  [[ -f "$CONF/update-pub.pem" ]] || die "this image has no update key"
+  local d seq last target; d=$(mktemp -d)
+  curl -fsSL --max-time 30 -o "$d/m.json" "$UPDATE_URL" || { rm -rf "$d"; die "update server unreachable"; }
+  curl -fsSL --max-time 30 -o "$d/m.sig" "$UPDATE_URL.sig" || { rm -rf "$d"; die "manifest signature missing"; }
+  openssl pkeyutl -verify -pubin -inkey "$CONF/update-pub.pem" -rawin \
+    -in "$d/m.json" -sigfile "$d/m.sig" >/dev/null 2>&1 || { rm -rf "$d"; die "manifest signature is not valid"; }
+  target=$(json_get "$d/m.json" target "")
+  [[ "$target" == aarch64-unknown-linux-gnu ]] || { rm -rf "$d"; die "manifest is for $target"; }
+  seq=$(json_get "$d/m.json" seq 0); last=$(ustate_get last_seq 0)
+  [[ "$seq" =~ ^[0-9]{1,12}$ ]] || { rm -rf "$d"; die "bad seq in manifest"; }
+  (( seq >= last )) || { rm -rf "$d"; die "manifest is older than one already seen (seq $seq < $last)"; }
+  ustate last_seq="$seq"
+  echo "$d"
+}
+
+update_check() {
+  local d latest cur notes failed avail
+  if ! d=$(fetch_manifest 2>"$STATE/.update-err"); then
+    ustate checked="$(date +%s)" check_error="$(jstr "$(cat "$STATE/.update-err")")"; rm -f "$STATE/.update-err"
+    cat "$USTATE"; return 1
+  fi
+  rm -f "$STATE/.update-err"
+  latest=$(json_get "$d/m.json" version ""); notes=$(json_get "$d/m.json" notes "")
+  local nlatest nnotes ncur navail=false
+  nlatest=$(node_get "$d/m.json" version); nnotes=$(node_get "$d/m.json" notes)
+  cur=$(current_version); ncur=$(node_version); rm -rf "$d"
+  failed=$(ustate_get failed '[]')
+  avail=false; [[ -n "$latest" && "$latest" != "$cur" ]] && avail=true
+  [[ -n "$nlatest" && "$nlatest" != "$ncur" ]] && navail=true
+  ustate checked="$(date +%s)" check_error=null current="$(jstr "$cur")" latest="$(jstr "$latest")" \
+         notes="$(jstr "$notes")" available="$avail" \
+         node_current="$(jstr "$ncur")" node_latest="$(jstr "$nlatest")" node_notes="$(jstr "$nnotes")" node_available="$navail"
+  cat "$USTATE"
+}
+
+wait_healthy() {  # the new xkrd must answer /status within 5 minutes
+  for _ in $(seq 60); do
+    sleep 5
+    systemctl is-active --quiet xkrd || return 1
+    curl -fs --max-time 3 http://127.0.0.1:11898/status >/dev/null && return 0
+  done
+  return 1
+}
+
+update_apply() {
+  local d ver url sum prev tmp
+  exec 9>/run/xkr-update.lock                      # xkr-health leaves xkrd alone meanwhile
+  flock -n 9 || die "an update is already running"
+  d=$(fetch_manifest)
+  ver=$(json_get "$d/m.json" version "")
+  url=$(json_get "$d/m.json" url "")
+  sum=$(json_get "$d/m.json" sha256 "")
+  [[ "$ver" =~ ^[0-9A-Za-z.+-]{1,40}$ ]] || die "bad version in manifest"
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die "bad checksum in manifest"
+  prev=$(current_version)
+  [[ "$ver" != "$prev" ]] || { echo "already on $ver"; rm -rf "$d"; return; }
+  curl -fSL --max-time 600 -o "$d/x.tgz" "$url" || die "download failed"
+  echo "$sum  $d/x.tgz" | sha256sum -c --quiet - || die "checksum mismatch"
+  tmp="$OPT/.new-$ver"; rm -rf "$tmp"; mkdir -p "$tmp"
+  tar -xzf "$d/x.tgz" -C "$tmp" --strip-components=1 --no-same-owner
+  [[ -x "$tmp/xkrd" ]] || die "archive has no xkrd"
+  (cd "$tmp" && sha256sum -c --quiet SHA256SUMS) || die "archive contents do not match their SHA256SUMS"
+  rm -rf "${OPT:?}/$ver"; mv "$tmp" "$OPT/$ver"; rm -rf "$d"
+
+  systemctl stop xkrd
+  ln -sfn "$OPT/$ver" "$OPT/current.new" && mv -T "$OPT/current.new" "$OPT/current"
+  systemctl start xkrd
+  if wait_healthy; then
+    # keep the previous version for one more rollback; remove older ones
+    for v in "$OPT"/*/; do v=${v%/}; v=${v##*/}; [[ "$v" == "$ver" || "$v" == "$prev" ]] || rm -rf "${OPT:?}/$v"; done
+    ustate current="$(jstr "$ver")" available=false \
+           last_result="$(jstr "$(date +%s) updated $prev -> $ver")"
+    echo "updated to xkrd $ver"
+  else
+    systemctl stop xkrd || true
+    ln -sfn "$OPT/$prev" "$OPT/current.new" && mv -T "$OPT/current.new" "$OPT/current"
+    systemctl start xkrd
+    # remember it, so the nightly run doesn't try the same broken release every night
+    ustate failed="$(python3 -I -c 'import json,sys; f=json.loads(sys.argv[1]); print(json.dumps(sorted(set(f+[sys.argv[2]]))))' "$(ustate_get failed '[]')" "$ver")" \
+           last_result="$(jstr "$(date +%s) $ver did not start; went back to $prev")"
+    die "xkrd $ver did not start; went back to $prev"
+  fi
+}
+
+auto_update() {   # xkr-update.timer, about once a day
+  update_check >/dev/null || { echo "check failed: $(ustate_get check_error '""')"; return 0; }
+  local avail latest auto
+  avail=$(ustate_get available false); latest=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]))' "$(ustate_get latest '""')")
+  auto=$(json_get "$STATE/settings.json" auto_update true 2>/dev/null || echo true)
+  [[ "$avail" == true ]] || { echo "up to date ($(current_version))"; return 0; }
+  [[ "$auto" == true ]] || { echo "xkrd $latest is available; auto-update is off"; return 0; }
+  if ustate_get failed '[]' | grep -q "\"$latest\""; then
+    echo "xkrd $latest failed here before; skipping (install it from the panel to retry)"
+  else
+    update_apply || true
+  fi
+}
+
+auto_update_all() {   # xkr-update.timer: xkrd first, then the node software
+  auto_update
+  local navail nlatest auto
+  navail=$(ustate_get node_available false)
+  nlatest=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]) or "")' "$(ustate_get node_latest '""')")
+  auto=$(json_get "$STATE/settings.json" auto_update true 2>/dev/null || echo true)
+  [[ "$navail" == true ]] || { echo "node software up to date ($(node_version))"; return 0; }
+  [[ "$auto" == true ]] || { echo "node software $nlatest is available; auto-update is off"; return 0; }
+  if ustate_get node_failed '[]' | grep -q "\"$nlatest\""; then
+    echo "node software $nlatest failed here before; skipping (install it from the panel to retry)"; return 0
+  fi
+  node_update_run_copy
+}
+
+# ---------------------------------------------------------------- node software updates
+# The panel, xkr-admin, the helper scripts and the systemd units ship as one signed package:
+# the manifest's "node" part, {"version","url","sha256","notes"}, next to the xkrd fields (old
+# nodes ignore it). The package is xkr-node-update/{VERSION,rootfs/} (tools/make-node-update.sh).
+# Install: check signature, checksum, paths (only node files, no links), scripts and sudoers and
+# firewall; keep a backup; copy; restart what changed; if the panel (or xkrd, when its unit
+# changed) is not back within 90 s, put the backup back.
+NODE_VERSION_FILE="$CONF/node-version"
+NODE_WORK=/var/lib/xkr-node-update
+node_version() { cat "$NODE_VERSION_FILE" 2>/dev/null || cat "$CONF/image-version" 2>/dev/null || echo unknown; }
+node_get() { python3 -I -c 'import json,sys
+n=json.load(open(sys.argv[1])).get("node") or {}
+v=n.get(sys.argv[2], "")
+print(v if isinstance(v, str) else "")' "$1" "$2"; }
+
+panel_answers() {
+  curl -fsk --max-time 3 https://127.0.0.1/api/state >/dev/null 2>&1 || curl -fs --max-time 3 http://127.0.0.1/api/state >/dev/null 2>&1
+}
+
+# Runs from a copy in /run: the update replaces /usr/local/sbin/xkr-admin, and bash reads the
+# script it runs as it goes.
+node_update_run_copy() {
+  install -m 700 "$0" /run/xkr-node-update.sh
+  XKR_ADMIN_UNIT=1 bash /run/xkr-node-update.sh node-update-run
+}
+
+node_update_start() {   # from the panel: start it detached (the panel itself restarts during it)
+  systemctl is-active --quiet xkr-node-update.service && die "a node software update is already running"
+  ustate node_state='"installing"' node_started="$(date +%s)"
+  systemd-run --quiet --unit=xkr-node-update --collect --service-type=exec \
+    -E XKR_ADMIN_UNIT=1 /bin/bash -c 'install -m 700 /usr/local/sbin/xkr-admin /run/xkr-node-update.sh && exec bash /run/xkr-node-update.sh node-update-run' \
+    || { ustate node_state=null; die "could not start the update"; }
+  echo "installing: the panel restarts in a minute"
+}
+
+node_update_run() {
+  exec 9>/run/xkr-update.lock
+  flock -w 600 9 || die "another update is running"
+  ustate node_state='"installing"' node_started="$(date +%s)"
+  local d ver url sum cur new rc=0
+  if ! d=$(fetch_manifest); then ustate node_state=null; die "no manifest"; fi
+  ver=$(node_get "$d/m.json" version); url=$(node_get "$d/m.json" url); sum=$(node_get "$d/m.json" sha256)
+  cur=$(node_version)
+  node_fail() { ustate node_state=null last_result="$(jstr "$(date +%s) node software $ver: $1")"; rm -rf "$d"; die "$1"; }
+  [[ "$ver" =~ ^[0-9A-Za-z.+-]{1,40}$ ]] || node_fail "the manifest has no node software"
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || node_fail "bad checksum in manifest"
+  [[ "$url" =~ ^https:// ]] || node_fail "bad download address in manifest"
+  [[ "$ver" != "$cur" ]] || { ustate node_state=null; rm -rf "$d"; echo "node software already $ver"; return 0; }
+
+  curl -fsSL --max-time 300 -o "$d/n.tgz" "$url" || node_fail "download failed"
+  echo "$sum  $d/n.tgz" | sha256sum -c --quiet - || node_fail "checksum mismatch"
+  rm -rf "$NODE_WORK/new"; install -d -m 700 "$NODE_WORK/new"
+  tar -xzf "$d/n.tgz" -C "$NODE_WORK/new" --no-same-owner --no-same-permissions || node_fail "could not unpack"
+  new="$NODE_WORK/new/xkr-node-update"
+  [[ "$(cat "$new/VERSION" 2>/dev/null)" == "$ver" ]] || node_fail "package version does not match the manifest"
+
+  # what this machine keeps as its own (install-existing.sh machines: the owner's SSH)
+  rm -f "$new/rootfs/etc/xkr-node/update.conf"
+  if [[ "${XKR_KEEP_SSH:-0}" == 1 ]]; then
+    rm -f "$new/rootfs/etc/ssh/sshd_config.d/10-xkr-node.conf"
+    keep_ssh_firewall "$new/rootfs/etc/nftables.conf"
+  fi
+  node_check_tree "$new/rootfs" || node_fail "package check failed"
+
+  # backup: every file the package replaces, and the list of files it adds
+  (cd "$new/rootfs" && find . -type f | sed 's|^\./||') > "$NODE_WORK/files"
+  : > "$NODE_WORK/existing"; : > "$NODE_WORK/added"; : > "$NODE_WORK/changed"
+  while read -r f; do
+    if [[ -e "/$f" ]]; then echo "$f" >> "$NODE_WORK/existing"; cmp -s "/$f" "$new/rootfs/$f" || echo "$f" >> "$NODE_WORK/changed"
+    else echo "$f" >> "$NODE_WORK/added"; echo "$f" >> "$NODE_WORK/changed"; fi
+  done < "$NODE_WORK/files"
+  tar -C / -cf "$NODE_WORK/backup.tar" -T "$NODE_WORK/existing" || node_fail "backup failed"
+  echo "$cur" > "$NODE_WORK/backup.version"
+
+  tar -C "$new/rootfs" -cf - . | tar -C / -xf - --no-same-owner --no-overwrite-dir
+  node_fix_modes
+  echo "$ver" > "$NODE_VERSION_FILE"
+  node_restart_changed
+
+  if node_healthy; then
+    ustate node_state=null node_current="$(jstr "$ver")" node_available=false \
+           last_result="$(jstr "$(date +%s) node software $cur -> $ver")"
+    rm -rf "$d" "$new"
+    echo "node software updated to $ver"
+  else
+    node_rollback
+    ustate node_state=null node_current="$(jstr "$cur")" \
+           node_failed="$(python3 -I -c 'import json,sys; f=json.loads(sys.argv[1]); print(json.dumps(sorted(set(f+[sys.argv[2]]))))' "$(ustate_get node_failed '[]')" "$ver")" \
+           last_result="$(jstr "$(date +%s) node software $ver did not come up; went back to $cur")"
+    rm -rf "$d" "$new"
+    die "node software $ver did not come up; went back to $cur"
+  fi
+}
+
+keep_ssh_firewall() {   # the image's firewall + the owner's SSH from anywhere
+  local f=$1
+  [[ -f "$f" ]] || return 0
+  grep -q '^    tcp dport 22 accept$' "$f" && return 0
+  sed -i 's|^    tcp dport { 11897, 11898, 3333, 37889 } accept$|&\n    # this machine: the owner'"'"'s SSH from anywhere (XKR_KEEP_SSH)\n    tcp dport 22 accept|' "$f"
+  grep -q '^    tcp dport 22 accept$' "$f"
+}
+
+node_check_tree() {   # only node files, regular files and folders, and they must parse
+  local root=$1 f
+  python3 -I - "$root" <<'PY' || return 1
+import os, stat, sys
+root = sys.argv[1]
+allowed = ("etc/systemd/system/", "etc/xkr-node/", "etc/sudoers.d/xkr-panel", "etc/nftables.conf",
+           "etc/avahi/services/", "etc/udev/rules.d/", "etc/ssh/sshd_config.d/",
+           "usr/local/lib/xkr-node/", "usr/local/sbin/xkr-")
+mine = ("etc/xkr-node/board", "etc/xkr-node/board.env", "etc/xkr-node/image-version", "etc/xkr-node/node-version",
+        "etc/xkr-node/update.conf", "etc/xkr-node/update-pub.pem", "etc/xkr-node/xkrd.env", "etc/xkr-node/miner.env",
+        "etc/xkr-node/tls/")
+bad = []
+for d, dirs, files in os.walk(root):
+    for n in dirs + files:
+        p = os.path.join(d, n); rel = os.path.relpath(p, root)
+        st = os.lstat(p)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            bad.append(rel + " (not a plain file)")
+        elif stat.S_ISREG(st.st_mode) and (not rel.startswith(allowed) or rel.startswith(mine) or rel in mine):
+            bad.append(rel)
+if bad:
+    print("not allowed in a node update:", *bad[:20], sep="\n  ", file=sys.stderr); sys.exit(1)
+PY
+  for f in "$root"/usr/local/sbin/xkr-*; do
+    [[ -f "$f" ]] || continue
+    if head -1 "$f" | grep -q python; then python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f" || return 1
+    else bash -n "$f" || return 1; fi
+  done
+  while IFS= read -r -d '' f; do python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f" || return 1; done \
+    < <(find "$root/usr/local/lib/xkr-node" -name '*.py' -print0 2>/dev/null)
+  [[ ! -f "$root/etc/sudoers.d/xkr-panel" ]] || visudo -cqf "$root/etc/sudoers.d/xkr-panel" || return 1
+  [[ ! -f "$root/etc/nftables.conf" ]] || nft -c -f "$root/etc/nftables.conf" || return 1
+  [[ -f "$root/usr/local/lib/xkr-node/panel/server.py" && -f "$root/usr/local/lib/xkr-node/panel/static/index.html" ]] || { echo "the package has no panel" >&2; return 1; }
+}
+
+node_fix_modes() {
+  chmod 755 /usr/local/sbin/xkr-* 2>/dev/null || true
+  chmod 440 /etc/sudoers.d/xkr-panel
+  chmod -R u=rwX,go=rX /usr/local/lib/xkr-node
+}
+
+node_restart_changed() {   # reload systemd and the firewall; restart what the package changed
+  local u
+  systemctl daemon-reload
+  udevadm control --reload 2>/dev/null || true
+  grep -qx 'etc/nftables.conf' "$NODE_WORK/changed" && systemctl reload-or-restart nftables.service
+  grep -qx 'etc/avahi/services/xkr-node.service' "$NODE_WORK/changed" && systemctl try-reload-or-restart avahi-daemon.service
+  : > "$NODE_WORK/restarted"
+  for u in $(sed -n 's|^etc/systemd/system/\([^/]*\.\(service\|timer\)\)$|\1|p' "$NODE_WORK/changed"); do
+    case "$u" in xkr-firstboot.service|xkr-update.service|xkr-health.service|xkr-miner-guard.service|xkr-panel.service) continue ;; esac
+    systemctl is-active --quiet "$u" && { systemctl restart "$u"; echo "$u" >> "$NODE_WORK/restarted"; }
+  done
+  grep -q '^usr/local/lib/xkr-node/led.py$' "$NODE_WORK/changed" && systemctl is-active --quiet xkr-led && systemctl restart xkr-led
+  systemctl restart xkr-panel
+}
+
+node_healthy() {   # the panel answers within 90 s; xkrd too, if it was restarted
+  local ok=1
+  for _ in $(seq 30); do sleep 3; panel_answers && { ok=0; break; }; done
+  (( ok == 0 )) || return 1
+  if grep -qx 'xkrd.service' "$NODE_WORK/restarted"; then wait_healthy || return 1; fi
+  return 0
+}
+
+node_rollback() {
+  tar -C / -xf "$NODE_WORK/backup.tar" --no-same-owner --no-overwrite-dir
+  while read -r f; do [[ -n "$f" ]] && rm -f "/$f"; done < "$NODE_WORK/added"
+  cp "$NODE_WORK/backup.version" "$NODE_VERSION_FILE"
+  node_fix_modes
+  : > "$NODE_WORK/changed"; cat "$NODE_WORK/files" > "$NODE_WORK/changed"
+  node_restart_changed
+}
+
+wipe_owner_data() {
+  rm -f "$STATE/auth.json" "$STATE/settings.json" "$CONF/xkrd.env" "$CONF/miner.env"
+  # node identity: private-node secret, Hugin identity, peer lists. chain.redb stays.
+  find "$DATA" -mindepth 1 -maxdepth 1 ! -name chain.redb -exec rm -rf {} +
+  rm -f /home/xkr-admin/.ssh/authorized_keys
+}
+
+factory_reset() {   # from the panel, services running
+  systemctl stop xkrd || true
+  wipe_owner_data
+  ssh_disable >/dev/null
+  apply_settings >/dev/null
+  apply_mining >/dev/null
+  systemctl start xkrd
+  echo "reset done"
+  systemctl --no-block restart xkr-panel   # drops every session (after we have answered)
+}
+
+factory_reset_offline() {   # from xkr-firstboot (RESET file), before any service starts
+  wipe_owner_data
+  [[ "${XKR_KEEP_SSH:-0}" == 1 ]] || systemctl disable ssh >/dev/null 2>&1 || true
+  systemctl disable xkr-miner.service xkr-miner-guard.timer >/dev/null 2>&1 || true
+  apply_settings >/dev/null
+  echo "reset done"
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  apply-settings) apply_settings ;;
+  apply-mining)   apply_mining ;;
+  restart-node)   systemctl restart xkrd; echo "restarted" ;;
+  reboot)         systemctl --no-block reboot; echo "rebooting" ;;
+  poweroff)       systemctl --no-block poweroff; echo "shutting down" ;;
+  renew-invite)   renew_invite ;;
+  ssh-enable)     ssh_enable "${1:-}" ;;
+  ssh-disable)    ssh_disable ;;
+  update-check)   update_check ;;
+  update-apply)   update_apply ;;
+  node-update-apply) node_update_start ;;
+  node-update-run)   node_update_run ;;
+  auto-update)    auto_update_all ;;
+  factory-reset)  factory_reset ;;
+  factory-reset-offline) factory_reset_offline ;;
+  *) die "usage: xkr-admin apply-settings|restart-node|reboot|poweroff|renew-invite|ssh-enable KEY|ssh-disable|update-check|update-apply|node-update-apply|auto-update|factory-reset" ;;
+esac

@@ -1,0 +1,3 @@
+# The web panel may run the admin helper, and nothing else. xkr-admin checks every argument.
+Defaults:xkr-panel !requiretty, !lecture, env_reset
+xkr-panel ALL=(root) NOPASSWD: /usr/local/sbin/xkr-admin

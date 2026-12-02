@@ -1,0 +1,124 @@
+#!/bin/bash
+# xkr-firstboot: runs on every boot before xkrd, the panel and the network.
+#
+# Once per card (marker /var/lib/xkr-node/.firstboot-done):
+#   1. grow the XKRDATA partition (last on the card) and its ext4 to fill the card
+#   2. copy this unit's id from the XKRCONF partition (written by make_cards.py) and name the
+#      node after it (XKR-PYA3VN -> xkr-pya3vn.local), so two nodes on one network don't clash
+#   3. new machine-id, SSH host keys and a TLS certificate for the panel: nothing secret is
+#      shared between units, even though every card was flashed from the same image
+#   4. lock every password; no account can log in until the owner adds an SSH key
+#   5. default node settings
+#
+# Every boot: if the XKRCONF partition holds a file named RESET (made on any computer),
+# do a factory reset: password and settings go, the chain stays, the panel asks for a new password.
+set -uo pipefail
+log() { echo "xkr-firstboot: $*"; }
+
+STATE=/var/lib/xkr-node
+CONF=/etc/xkr-node
+MARK="$STATE/.firstboot-done"
+CFGMNT=/run/xkrconf
+
+install -d -m 750 -o xkr-panel -g xkr-panel "$STATE"
+
+mount_conf() {
+  local dev; dev=$(blkid -L XKRCONF 2>/dev/null) || return 1
+  mkdir -p "$CFGMNT"
+  mountpoint -q "$CFGMNT" || mount -t vfat -o rw,noexec,nosuid,nodev,umask=077 "$dev" "$CFGMNT"
+}
+
+grow_data() {
+  local dev disk part
+  dev=$(blkid -L XKRDATA) || { log "no XKRDATA partition"; return; }
+  disk="/dev/$(lsblk -no pkname "$dev")"
+  part=$(cat "/sys/class/block/${dev##*/}/partition")
+  log "growing $dev (partition $part of $disk)"
+  growpart "$disk" "$part" || true      # "NOCHANGE" when the card is already full size
+  resize2fs "$dev" || log "resize2fs failed (the node still works, with less free space)"
+}
+
+new_identity() {
+  rm -f /etc/machine-id /var/lib/dbus/machine-id
+  systemd-machine-id-setup >/dev/null
+  rm -f /etc/ssh/ssh_host_*
+  ssh-keygen -A >/dev/null 2>&1 || true
+
+  local h; h=$(hostname)
+  install -d -m 750 -o root -g xkr-panel "$CONF/tls"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+    -subj "/CN=$h.local/O=XKR Node" \
+    -addext "subjectAltName=DNS:$h.local,DNS:$h,DNS:xkr-node.local" \
+    -addext "keyUsage=digitalSignature" -addext "extendedKeyUsage=serverAuth" \
+    -keyout "$CONF/tls/key.pem" -out "$CONF/tls/cert.pem" 2>/dev/null
+  chown root:xkr-panel "$CONF/tls/key.pem" "$CONF/tls/cert.pem"
+  chmod 640 "$CONF/tls/key.pem"; chmod 644 "$CONF/tls/cert.pem"
+  log "TLS fingerprint $(openssl x509 -in "$CONF/tls/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)"
+}
+
+lock_accounts() {
+  # No account has a usable password, ever. The panel has its own (hashed) password; SSH is
+  # key-only and off until the owner adds a key.
+  local u
+  if grep -qx 'XKR_KEEP_SSH=1' "$CONF/board.env" 2>/dev/null; then
+    log "XKR_KEEP_SSH: accounts and SSH left as they are"; return
+  fi
+  for u in $(awk -F: '$2 !~ /^[!*]/ && $2 != "" {print $1}' /etc/shadow); do passwd -l "$u" >/dev/null; done
+  passwd -l root >/dev/null
+  rm -f /root/.not_logged_in_yet                  # Armbian's interactive first-login wizard
+  systemctl disable --now ssh >/dev/null 2>&1 || true
+}
+
+copy_unit_id() {
+  if mount_conf && [[ -f "$CFGMNT/unit.json" ]]; then
+    python3 -I - "$CFGMNT/unit.json" "$STATE/unit.json" <<'PY' || { log "unit.json on XKRCONF is not valid"; return 1; }
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+assert re.fullmatch(r"XKR-[0-9A-Z]{6}", d["unit"])
+json.dump({"unit": d["unit"]}, open(sys.argv[2], "w"))
+PY
+    chmod 644 "$STATE/unit.json"
+    log "unit $(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["unit"])' "$STATE/unit.json")"
+  else
+    log "no unit.json on the XKRCONF partition; the panel shows XKR-DEV"
+  fi
+}
+
+set_hostname() {   # xkr-node (the image's name) -> xkr-pya3vn, from the unit id
+  local u h
+  u=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["unit"])' "$STATE/unit.json" 2>/dev/null) || return 0
+  h=$(tr 'A-Z' 'a-z' <<<"$u")
+  [[ "$h" =~ ^xkr-[0-9a-z]{6}$ ]] || return 0
+  echo "$h" > /etc/hostname
+  sed -i '/^127\.0\.1\.1[[:space:]]/d' /etc/hosts; echo "127.0.1.1 $h" >> /etc/hosts
+  hostname "$h"
+  log "hostname $h ($h.local)"
+}
+
+check_reset() {
+  mount_conf || return 0
+  for f in RESET reset RESET.txt reset.txt; do
+    if [[ -e "$CFGMNT/$f" ]]; then
+      log "RESET file found: factory reset"
+      rm -f "$CFGMNT/$f"; sync
+      XKR_ADMIN_UNIT=1 /usr/local/sbin/xkr-admin factory-reset-offline || true
+      return 0
+    fi
+  done
+}
+
+if [[ ! -e "$MARK" ]]; then
+  log "first boot"
+  grow_data
+  copy_unit_id
+  set_hostname
+  new_identity
+  lock_accounts
+  XKR_ADMIN_UNIT=1 /usr/local/sbin/xkr-admin apply-settings || true
+  chown -R xkr:xkr /var/lib/xkr
+  touch "$MARK"
+  log "first boot done"
+fi
+check_reset
+mountpoint -q "$CFGMNT" && umount "$CFGMNT"
+exit 0

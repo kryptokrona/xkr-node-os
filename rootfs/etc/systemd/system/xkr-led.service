@@ -1,0 +1,26 @@
+[Unit]
+Description=XKR Node underglow LEDs
+After=xkr-firstboot.service
+
+[Service]
+Type=simple
+User=xkr-led
+Group=xkr-led
+SupplementaryGroups=xkr-panel
+EnvironmentFile=/etc/xkr-node/board.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/xkr-node/led.py
+ExecStopPost=/usr/bin/python3 -I /usr/local/lib/xkr-node/led.py --off
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DeviceAllow=/dev/spidev0.0 rw
+DeviceAllow=/dev/spidev1.0 rw
+DeviceAllow=/dev/spidev1.1 rw
+DevicePolicy=closed
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=XKR Node: check for (and install) a signed xkrd update
+After=network-online.target xkrd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# already outside the panel's sandbox: skip xkr-admin's systemd-run hop
+Environment=XKR_ADMIN_UNIT=1
+ExecStart=/usr/local/sbin/xkr-admin auto-update
+TimeoutStartSec=20min
+Nice=10

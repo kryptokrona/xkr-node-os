@@ -1,0 +1,8 @@
+[Unit]
+Description=XKR Node: restart xkrd if it hangs
+After=xkrd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xkr-health
+TimeoutStartSec=3min

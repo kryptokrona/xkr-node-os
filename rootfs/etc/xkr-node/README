@@ -1,0 +1,7 @@
+board.env        board defaults (from boards/<board>.env at build time)
+board            board id, shown in the panel
+image-version    image build id, shown in the panel
+xkrd.env         node arguments, written by `xkr-admin apply-settings` (do not edit by hand)
+tls/             panel certificate, made on first boot (unique per unit)
+update.conf      update server URL
+update-pub.pem   public key that signs update manifests

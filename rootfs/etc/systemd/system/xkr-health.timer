@@ -1,0 +1,10 @@
+[Unit]
+Description=XKR Node: check every 2 minutes that xkrd still answers
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
