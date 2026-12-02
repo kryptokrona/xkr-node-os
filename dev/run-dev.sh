@@ -15,5 +15,5 @@ trap 'kill $MOCK 2>/dev/null' EXIT
 export XKR_STATE_DIR=$STATE XKR_RPC=http://127.0.0.1:11898 XKR_TLS_DIR= \
        XKR_HTTP_PORT=${PORT:-8080} XKR_BIND=:: XKR_ADMIN="$HERE/fake-admin.sh" XKR_JOURNAL="$HERE/fake-journal.sh" \
        XKR_BOARD_FILE=/nonexistent XKR_VERSION_FILE=/nonexistent XKR_REBOOT_FLAG="$STATE/reboot-required" \
-       XKR_MINER_STATE="$STATE/miner.state" XKR_HISTORY_SEED="$STATE/history.json"
+       XKR_MINER_STATE="$STATE/miner.state" XKR_HISTORY_SEED="$STATE/history.json" XKR_HISTORY_RUN="$STATE/history-run.json"
 exec python3 "$HERE/../rootfs/usr/local/lib/xkr-node/panel/server.py"

@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import socket
 import ssl
 import subprocess
@@ -239,8 +240,46 @@ def rpc_status():
 # writes; a panel restart starts them again). About 1 440 small dicts.
 HISTORY_EVERY = max(1, int(os.environ.get("XKR_HISTORY_INTERVAL", "60")))
 HISTORY = collections.deque(maxlen=1440)
+# The graphs survive a panel restart (updates) and a reboot. Every sample goes to /run (RAM, no
+# SD-card wear); the state dir gets a copy every 30 minutes and when the panel stops, so a reboot
+# loses at most the last half hour. About 100 KB for a full day.
+HISTORY_RUN = Path(os.environ.get("XKR_HISTORY_RUN", "/run/xkr-panel-history.json"))
+HISTORY_DISK = STATE_DIR / "history.json"
+HISTORY_DISK_EVERY = 1800
+_history_disk_t = 0.0
+
+
+def history_load():
+    best = []
+    for f in (HISTORY_RUN, HISTORY_DISK):
+        try:
+            pts = json.loads(f.read_text())
+            if isinstance(pts, list) and pts and (not best or pts[-1].get("t", 0) > best[-1].get("t", 0)):
+                best = pts
+        except (OSError, ValueError, AttributeError):
+            pass
+    cut = time.time() - 86400
+    HISTORY.extend(p for p in best if isinstance(p, dict) and isinstance(p.get("t"), int) and p["t"] > cut)
+
+
+def history_save(disk=False):
+    global _history_disk_t
+    data = json.dumps(list(HISTORY), separators=(",", ":"))
+    for f in ((HISTORY_RUN, HISTORY_DISK) if disk else (HISTORY_RUN,)):
+        try:
+            tmp = f.with_name(f.name + ".tmp")
+            tmp.write_text(data)
+            os.replace(tmp, f)
+        except OSError as e:
+            print(f"history: cannot save {f}: {e}", file=sys.stderr, flush=True)
+    if disk:
+        _history_disk_t = time.time()
+
+
 if os.environ.get("XKR_HISTORY_SEED"):  # dev/run-dev.sh: a made-up day, so the graphs can be checked
     HISTORY.extend(json.loads(Path(os.environ["XKR_HISTORY_SEED"]).read_text()))
+else:
+    history_load()
 
 
 def history_sample():
@@ -260,6 +299,7 @@ def history_sample():
     except (OSError, KeyError, ValueError, ZeroDivisionError):
         pass
     HISTORY.append(p)
+    history_save(disk=time.time() - _history_disk_t >= HISTORY_DISK_EVERY)
 
 
 def history_loop():
@@ -712,6 +752,11 @@ def main():
         redirect = Server((BIND, HTTP_PORT), Redirect)
         threading.Thread(target=redirect.serve_forever, daemon=True).start()
     threading.Thread(target=history_loop, daemon=True).start()
+
+    def stop(*_):  # systemctl stop/restart, shutdown: keep the graphs on disk
+        history_save(disk=True)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
     print(f"xkr-node panel on {'https' if tls else 'http'}://[{BIND}]:{main_port}", file=sys.stderr, flush=True)
     srv.serve_forever()
 
