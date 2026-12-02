@@ -80,7 +80,12 @@ rec() {
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$v" "$d" >> "$RES"
   log "$1: $2${v:+ ($v)}${d:+ - $d}"
 }
-step() { state "step=$1"; log "---- $1"; }
+# ping: the progress to the station (best effort, in the background: never holds up the test)
+ping() {
+  [[ -n "$STATION" ]] || return 0
+  curl -fsS --max-time 5 -H 'Content-Type: application/json' --data-binary @"$STATEF" "$STATION/api/progress" >/dev/null 2>&1 &
+}
+step() { state "step=$1"; log "---- $1"; ping; }
 rpc_status() { curl -fsS --max-time 10 "$RPC/status" 2>/dev/null; }
 jget() { python3 -I -c 'import json,sys
 d=json.load(sys.stdin)
@@ -188,7 +193,7 @@ while (( $(date +%s) <= deadline )); do
   s=$(rpc_status)
   if [[ -n "$s" ]]; then
     [[ $(jget state.mismatch <<<"$s") == true ]] && break
-    state "height=$(jget height <<<"$s")" "network_height=$(jget network_height <<<"$s")"
+    state "height=$(jget height <<<"$s")" "network_height=$(jget network_height <<<"$s")"; ping
     if [[ $(jget synced <<<"$s") == true && $(jget peers.total <<<"$s") -gt 0 ]]; then synced=1; break; fi
   fi
   sleep $(( MIN >= 6 ? 10 : 1 ))
@@ -217,7 +222,7 @@ while (( $(date +%s) < end )); do
   sleep "$every"
   t=$(temp); (( t > T_MAX )) && T_MAX=$t
   f=$(freq); [[ "$f" =~ ^[0-9]+$ ]] && (( f < F_MIN )) && F_MIN=$f
-  state "temp=$t" "temp_max=$T_MAX" "burn_left=$(( end - $(date +%s) ))"
+  state "temp=$t" "temp_max=$T_MAX" "burn_left=$(( end - $(date +%s) ))"; ping
 done
 wait "${pids[@]}" 2>/dev/null
 fdetail=""; [[ "$FMAX" =~ ^[0-9]+$ ]] && fdetail=", lowest clock $(( F_MIN / 1000 )) of $(( FMAX / 1000 )) MHz"
@@ -267,7 +272,7 @@ if [[ -n "$STATION" ]]; then
     log "the station did not take the report (try $try of 5)"; sleep $(( try * (MIN >= 6 ? 6 : 0) ))
   done
 fi
-state "reported=$reported"
+state "reported=$reported" "result=$RESULT"
 
 if [[ $RESULT == fail ]]; then
   state "phase=fail" "failed=$(awk -F'\t' '$2=="fail"{printf "%s%s", s, $1; s=","}' "$RES")"

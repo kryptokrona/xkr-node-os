@@ -7,6 +7,9 @@ producer/card.conf
 *.wallet
 .env
 .env.*
+# production records (box cards, units.csv, the test station's database) and chain snapshots
+production/
+snapshot/
 # build output and local state
 out/
 dev/state/

@@ -3,6 +3,11 @@
 
   python3 producer/make_cards.py --image out/xkr-node-zero3-2026.11.27.img --board zero3
   python3 producer/make_cards.py --image … --board pi5 --disk disk4 --disk disk5 --verify
+  python3 producer/make_cards.py --image … --board zero3 --factory-test http://10.0.0.2:8100
+
+--factory-test puts FACTORY_TEST on each card: it boots into the burn-in test, fetches the chain
+from that station (producer/station.py) and reports there. After a pass the node removes the
+file itself, so the same card goes in the box.
 
 macOS (diskutil + dd to /dev/rdiskN) or Linux (lsblk + dd). Asks for sudo for the raw writes.
 Several --disk at once are written in parallel (a USB hub with several readers); the unit
@@ -18,6 +23,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import subprocess
 import sys
 import threading
@@ -135,6 +141,13 @@ def mount_conf(name):
     return mnt, lambda: (subprocess.run(["sudo", "umount", mnt]), subprocess.run(["sudo", "eject", f"/dev/{name}"]))
 
 
+def write_factory_test(conf_dir, station, burn_minutes):
+    """FACTORY_TEST on XKRCONF (see rootfs/usr/local/sbin/xkr-factory-test)."""
+    tmp = Path(conf_dir) / "FACTORY_TEST.tmp"
+    tmp.write_text(f"STATION={station}\r\nBURN_MINUTES={int(burn_minutes)}\r\n")
+    os.replace(tmp, Path(conf_dir) / "FACTORY_TEST")
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -143,7 +156,12 @@ def main():
     ap.add_argument("--disk", action="append", default=[], help="disk4 (macOS) / sdb (Linux); repeatable")
     ap.add_argument("--verify", action="store_true", help="read every card back and compare (doubles the time)")
     ap.add_argument("--out", type=Path, default=HERE.parent / "production")
+    ap.add_argument("--factory-test", metavar="STATION_URL",
+                    help="burn-in test on first boot against this station, e.g. http://10.0.0.2:8100")
+    ap.add_argument("--burn-minutes", type=int, default=60, help="with --factory-test")
     a = ap.parse_args()
+    if a.factory_test and not re.fullmatch(r"https?://[][A-Za-z0-9._:-]+/?", a.factory_test):
+        sys.exit(f"--factory-test needs the station's address, like http://10.0.0.2:8100 (got {a.factory_test})")
 
     image = a.image.resolve()
     if not image.is_file():
@@ -193,9 +211,12 @@ def main():
         try:
             mnt, done = mount_conf(n)
             unit, card = unit_card.make(mnt, a.board, image_version, a.out)
+            if a.factory_test:
+                write_factory_test(mnt, a.factory_test.rstrip("/"), a.burn_minutes)
             subprocess.run(["sync"])
             done()
-            print(f"[{n}] {unit}  ({secs / 60:.1f} min)  box card {card}")
+            print(f"[{n}] {unit}  ({secs / 60:.1f} min)  box card {card}"
+                  + ("  [factory test]" if a.factory_test else ""))
             if MAC:
                 subprocess.run(["open", str(card)])
         except Exception as e:  # noqa: BLE001

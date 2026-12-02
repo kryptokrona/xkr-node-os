@@ -145,3 +145,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: dev/factory-test.sh
+
+  station:
+    name: Test station serves the chain, takes reports, guards packing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: dev/station-test.sh

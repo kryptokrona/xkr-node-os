@@ -154,7 +154,7 @@ rootfs/            files copied into the image
   usr/local/lib/xkr-node/led.py  WS2812B (NeoPixel): Adafruit PIO driver on the Pi 5, stdlib SPI on the Zero 3
 build/pi5-led-requirements.txt   Adafruit Pi 5 NeoPixel driver, pinned by hash (installed in /opt/xkr-led)
 build/             build-image.sh (Linux), chroot-setup.sh
-producer/          make-snapshot.sh, make_cards.py, unit_card.py (+ card.conf, assets/), sign-release.sh, publish-update.sh, publish-node.sh (+ publish.conf)
+producer/          make-snapshot.sh, make_cards.py, unit_card.py (+ card.conf, assets/), station.py (factory test station), sign-release.sh, publish-update.sh, publish-node.sh (+ publish.conf)
 tools/             install-existing.sh + make-install-bundle.sh (a Debian machine already running a node), make-node-update.sh
 dev/               run-dev.sh, mock_xkrd.py, fake-admin.sh, fake-journal.sh, api-test.sh
 panel-ui/          the panel's source: Svelte 5 + shadcn-svelte, styled like Aesir and the xkr desktop app
@@ -223,7 +223,7 @@ A node with no `chain.redb` runs `xkr-bootstrap` once, before xkrd starts. It fe
 - `dev/bootstrap-test.sh` tests it on any Linux machine with a local server and a stand-in xkrd (CI runs it).
 
 ### Factory test (burn-in)
-Put a file named `FACTORY_TEST` on a freshly written card's XKRCONF partition and boot it in the rack. `xkr-firstboot` notices it and `xkr-factory-test` runs once the node is up. A typical file:
+Put a file named `FACTORY_TEST` on a freshly written card's XKRCONF partition (`make_cards.py --factory-test http://<station>:8100` does it for every card it writes) and boot it in the rack. `xkr-firstboot` notices it and `xkr-factory-test` runs once the node is up. A typical file:
 ```
 STATION=http://10.0.0.2:8100
 BURN_MINUTES=60
@@ -245,7 +245,22 @@ Other keys, all optional: `SYNC_MINUTES=90`, `TEMP_MAX=85` (°C), `MIN_LINK=1000
 - **Report:** `/var/lib/xkr-node/factory-report.json`, `factory-report.json` on XKRCONF (read it on any computer), and a POST to `STATION/api/report`. It has the unit id, board serial, MAC, versions and every check with its value.
 - **After a pass** the node forgets the test so the customer gets a real first start: settings, history, peers and node identity are removed, and so is the first-boot marker, so machine-id, SSH host keys and the TLS certificate are made new on the customer's first boot. `FACTORY_TEST` and `bootstrap.txt` are removed from XKRCONF and the journal is cleared. The synced chain stays. xkrd is stopped, so pulling the power is safe once the LEDs are green.
 - **After a fail** nothing is cleaned up and xkrd keeps running, so the unit can be looked at. Boot it again to repeat the test.
+- During the test the node sends its progress to the station (step, temperature, minutes left) about every 10 seconds.
 - `dev/factory-test.sh` tests it on any Linux machine with a made-up `/sys`, a stand-in xkrd and station, and stand-ins for memtester, vcgencmd and systemctl (CI runs it).
+
+### Test station
+`producer/station.py` runs on any machine on the rack's network (Mac, Pi or Linux; Python standard library only):
+```bash
+python3 producer/station.py --snapshot snapshot/          # http://<this machine>:8100
+python3 producer/make_cards.py --image out/xkr-node-zero3-….img --board zero3 --factory-test http://<this machine>:8100
+```
+- **Chain:** serves `snapshot/` (the `make-snapshot.sh` output) to the nodes, resumable. A gigabit port feeds 3 to 5 nodes at full card speed; more just take longer. Refresh it nightly into a new folder and swap a symlink while no rack is downloading.
+- **Units page** (`/`): every unit as testing, passed, failed, silent (no word for 10 minutes) or shipped. It shows the step and temperature while testing, what failed, the hottest temperature, card and download speeds, and what is downloading now. `/unit/XKR-…` has every report, check by check.
+- **Packing** (`/pack`): scan the QR code on the box card (a USB scanner types it in). Big green SHIP marks the unit shipped; red STOP for a failed, untested or retesting unit.
+- **Records:** `production/station/station.db` (SQLite) and `/reports.csv`: every test of every unit, with serial and MAC, for the test record per unit. `production/` is not in git.
+- `/FACTORY_TEST` hands out a ready file for copying onto a card by hand.
+- The station trusts its network (anyone on it can post a report), so keep the rack on its own switch.
+- `dev/station-test.sh` runs `xkr-bootstrap` through it (with a resumed download), posts good and bad reports, checks the pages (and that node text is escaped) and the packing rules. CI runs it.
 
 ## Developing the panel on a laptop
 ```bash
@@ -271,7 +286,7 @@ The built files in `static/` are what the image ships, so build again after chan
 Licence: the components and theme come from the xkr repo, which is GPL-3.0, so the panel is GPL-3.0 as well. Units sold must come with an offer of the source.
 
 ## Not tested yet (needs real hardware or Linux)
-- The chain bootstrap and the factory test as systemd services on a real card (run as root, XKRCONF mounted, a real 20 GB chain from a station). Both scripts pass their tests on the Pi and in CI with stand-ins.
+- The chain bootstrap and the factory test as systemd services on a real card (run as root, XKRCONF mounted, a real 20 GB chain from the station, several nodes at once). The scripts and the station pass their tests on the Pi and in CI with stand-ins, and the real factory test has reported to the real station.
 - `build-image.sh` and `chroot-setup.sh` haven't run yet: the dev Mac has no loop devices or qemu. Run them first on the ARM64 build machine.
 - Zero 3 SPI: the `spidev1_0` Armbian overlay name, and that `/dev/spidev1.0` appears.
 - Pi 5 LEDs: Adafruit's NeoPixel driver on the RP1 PIO (GPIO10, header pin 19, the same wire as before). It needs `/dev/pio0`, which comes with current Pi 5 firmware and kernel. The driver is 1.0.0rc2, a release candidate. A 3.3 V data line into 5 V WS2812B usually works; a 74AHCT125 level shifter makes it certain.
