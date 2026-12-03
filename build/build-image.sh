@@ -125,7 +125,8 @@ for b in xkrd xkrwallet xkr-walletd xkr-wallet-api xkr-miner; do
 done
 
 step "installing the node files"
-cp -a "$HERE/rootfs/." "$MNT/"
+# owned by root, whoever checked the repository out: sudo refuses an /etc/sudoers.d that isn't
+tar -C "$HERE/rootfs" --owner=0 --group=0 --numeric-owner --mode=go-w -cf - . | tar -C "$MNT" --numeric-owner --no-overwrite-dir -xpf -
 chmod 755 "$MNT"/usr/local/sbin/xkr-*
 chmod 440 "$MNT/etc/sudoers.d/xkr-panel"
 grep -E '^(BOARD|XKR_)[A-Z0-9_]*=' "$HERE/boards/$BOARD.env" | sed 's/[[:space:]]*#.*$//' > "$MNT/etc/xkr-node/board.env"

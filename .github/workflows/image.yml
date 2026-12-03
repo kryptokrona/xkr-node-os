@@ -1,0 +1,95 @@
+# Build the SD-card image without the chain, boot it in an emulator, and (with "publish") attach it
+# to a release. Actions tab: "Image" > Run workflow.
+# The node fetches the chain at first boot (xkr-bootstrap) or syncs it from the network.
+name: Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image version, e.g. 2026.12.10"
+        required: true
+      xkr:
+        description: "kryptokrona/xkr release to put on it (tag without v)"
+        required: true
+        default: 1.0.0-alpha
+      publish:
+        description: Publish as release image-<version> (asks for approval)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  BOARD: zero3
+  VERSION: ${{ inputs.version }}
+  XKR: ${{ inputs.xkr }}
+
+jobs:
+  build:
+    name: Build and boot
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm      # native ARM64: no emulation for the build itself
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the inputs
+        run: |
+          for v in "$VERSION" "$XKR"; do
+            [[ "$v" =~ ^[0-9][0-9A-Za-z.-]{0,39}$ ]] || { echo "::error::bad version: $v"; exit 1; }
+          done
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends parted dosfstools e2fsprogs xz-utils qemu-system-arm kmod
+      - name: Base image and xkr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: build/fetch-inputs.sh "$BOARD" "$XKR" in
+      - name: Build
+        run: |
+          sudo build/build-image.sh --board "$BOARD" --base in/base.img.xz --version "$VERSION" \
+            --xkr "in/xkr-v$XKR-aarch64-unknown-linux-gnu.tar.gz" --sums in/SHA256SUMS
+      - name: Boot it
+        run: sudo build/boot-test.sh "out/xkr-node-$BOARD-$VERSION.img"
+      - name: Console log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-log
+          path: out/boot-test.log
+          if-no-files-found: ignore
+      - name: Compress
+        run: |
+          cd out && sudo chown -R "$USER" .
+          xz -T0 -6 "xkr-node-$BOARD-$VERSION.img"
+          sha256sum "xkr-node-$BOARD-$VERSION.img.xz" | tee "xkr-node-$BOARD-$VERSION.img.xz.sha256"
+          ls -lh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: out/*.img.xz*
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    environment: release           # needs an approval, like the updates
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c ./*.sha256
+          gh release create "image-$VERSION" ./*.img.xz ./*.sha256 -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest=false --title "Node image $VERSION" \
+            --notes "SD-card image with xkrd $XKR, without the blockchain: the node syncs it after the first start. Built and boot-tested by GitHub Actions from $GITHUB_SHA."

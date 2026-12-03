@@ -12,13 +12,25 @@ fi
 # no service starts inside the chroot
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d
 
+# A package that ships a config file we replaced (nftables.conf, ...) keeps ours without asking:
+# now, and later on the node, where a question would stop the automatic updates.
+cat > /etc/apt/apt.conf.d/51xkr-dpkg <<'A'
+Dpkg::Options { "--force-confdef"; "--force-confold"; };
+A
+# The board vendor's kernel, bootloader, device tree and firmware stay at the base image's
+# version, the one tested on hardware (Armbian's repository here is its beta one).
+HOLD=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1=="ii" && $2 ~ /^(linux-(image|dtb|u-boot|headers)-|armbian-|raspi-firmware|rpi-eeprom|raspberrypi-(kernel|bootloader))/ {print $2}')
+echo "held at the base image's version:" $HOLD
+# shellcheck disable=SC2086
+[[ -z "$HOLD" ]] || apt-mark hold $HOLD
+
 apt-get update
 apt-get -y upgrade
 apt-get install -y --no-install-recommends \
   python3 sudo openssl curl ca-certificates iproute2 \
   avahi-daemon libnss-mdns nftables qrencode \
   cloud-guest-utils e2fsprogs dosfstools \
-  openssh-server unattended-upgrades apt-listchanges needrestart memtester
+  openssh-server unattended-upgrades needrestart memtester
 
 # ---------------------------------------------------------------- users
 id xkr        >/dev/null 2>&1 || useradd --system --home-dir /var/lib/xkr --no-create-home --shell /usr/sbin/nologin xkr
@@ -31,7 +43,9 @@ id xkr-admin  >/dev/null 2>&1 || useradd --create-home --shell /bin/bash xkr-adm
 usermod -aG systemd-journal xkr-admin
 passwd -l xkr-admin >/dev/null
 echo "xkr-admin ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/xkr-admin; chmod 440 /etc/sudoers.d/xkr-admin
-visudo -cq
+chmod 440 /etc/sudoers.d/*          # Armbian ships one of its own with loose permissions
+visudo -c
+chown -R root:root /boot                # Armbian leaves its build user on boot.cmd
 
 # Default users of the base images: none may keep a password.
 for u in pi orangepi armbian; do id "$u" >/dev/null 2>&1 && userdel -r "$u" 2>/dev/null || true; done
@@ -72,6 +86,9 @@ case "$KIND" in
   armbian)
     systemctl disable armbian-resize-filesystem.service 2>/dev/null || true
     rm -f /root/.not_logged_in_yet
+    # Armbian logs root in by itself on the screen and serial port until its wizard has run
+    rm -rfv /etc/systemd/system/getty@.service.d /etc/systemd/system/serial-getty@.service.d
+    if grep -rqs autologin /etc/systemd/system; then echo "a console still logs in by itself" >&2; exit 1; fi
     ;;
 esac
 

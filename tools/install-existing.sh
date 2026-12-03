@@ -148,7 +148,7 @@ apt-get update
 apt-get install -y --no-install-recommends \
   python3 sudo openssl curl ca-certificates iproute2 \
   avahi-daemon libnss-mdns nftables qrencode \
-  openssh-server unattended-upgrades apt-listchanges needrestart
+  openssh-server unattended-upgrades needrestart
 
 step "users"
 id xkr        >/dev/null 2>&1 || useradd --system --home-dir /var/lib/xkr --no-create-home --shell /usr/sbin/nologin xkr
