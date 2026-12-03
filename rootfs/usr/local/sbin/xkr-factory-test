@@ -198,6 +198,7 @@ while (( $(date +%s) <= deadline )); do
   fi
   sleep $(( MIN >= 6 ? 10 : 1 ))
 done
+SYNC_S=$(( $(date +%s) - t0 ))
 XKRD_VERSION=""; [[ -n "$s" ]] && XKRD_VERSION=$(jget version <<<"$s")
 if [[ -n "$s" && $(jget state.mismatch <<<"$s") == true ]]; then rec sync fail "" "xkrd reports a state hash mismatch"
 elif (( synced )); then rec sync pass "height $(jget height <<<"$s")" "$(( $(date +%s) - t0 )) s, $(jget peers.total <<<"$s") peers"
@@ -244,7 +245,9 @@ RESULT=$([[ $FAILS == 0 ]] && echo pass || echo fail)
 REPORT="$ST/factory-report.json"
 R_UNIT=$UNIT R_RESULT=$RESULT R_BOARD=$BOARD R_MODEL=$MODEL R_SERIAL=$SERIAL R_MAC=$MAC R_MEM=$MEM_TOTAL \
 R_STARTED=$(jget started < "$STATEF") R_XKRD=$XKRD_VERSION R_NODE=$(cat "$CONF/node-version" 2>/dev/null) \
-R_IMAGE=$(cat "$CONF/image-version" 2>/dev/null) python3 -I - "$RES" "$REPORT" <<'PY'
+R_IMAGE=$(cat "$CONF/image-version" 2>/dev/null) \
+R_METRICS="temp_idle=$T_IDLE temp_max=$T_MAX clock_min_mhz=$(( ${F_MIN:-0} / 1000 )) write_mbs=${W:-} read_mbs=${R:-} download_mbs=${mbs:-} link_mbps=${speed:-} sync_s=$SYNC_S" \
+python3 -I - "$RES" "$REPORT" <<'PY'
 import json, os, sys, time
 e = lambda k: os.environ.get("R_" + k, "").strip()
 num = lambda k: int(e(k)) if e(k).isdigit() else 0
@@ -255,7 +258,9 @@ for line in open(sys.argv[1]):
 r = {"unit": e("UNIT"), "result": e("RESULT"), "failed": [c["name"] for c in checks if c["status"] == "fail"],
      "started": num("STARTED"), "finished": int(time.time()), "board": e("BOARD"), "model": e("MODEL"),
      "serial": e("SERIAL"), "mac": e("MAC"), "memory_mb": num("MEM"), "node_version": e("NODE"),
-     "image_version": e("IMAGE"), "xkrd": e("XKRD"), "checks": checks}
+     "image_version": e("IMAGE"), "xkrd": e("XKRD"), "checks": checks,
+     # the same as numbers, for the station's comparison between units
+     "metrics": {k: int(v) for k, v in (m.split("=", 1) for m in e("METRICS").split()) if v.isdigit() and int(v) > 0}}
 json.dump(r, open(sys.argv[2], "w"), indent=1)
 PY
 chmod 644 "$REPORT"

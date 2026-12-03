@@ -19,7 +19,7 @@ head -c 12582912 /dev/urandom > "$T/snap/chain.redb"
 sum=$(sha256sum "$T/snap/chain.redb" | cut -d' ' -f1)
 printf '{"height": 2631400, "top_block_hash": "%s", "bytes": 12582912, "sha256": "%s", "date": "2026-12-03"}\n' \
   "$(printf 'ab%.0s' {1..32})" "$sum" > "$T/snap/snapshot.json"
-python3 -I "$HERE/producer/station.py" --snapshot "$T/snap" --data "$T/data" --port $PORT --bind 127.0.0.1 \
+python3 -I "$HERE/producer/station.py" --snapshot "$T/snap" --data "$T/data" --backup "$T/backup" --backup-every 1 --port $PORT --bind 127.0.0.1 \
   --burn-minutes 45 --quiet > "$T/station.log" 2>&1 & SRV=$!
 for _ in $(seq 30); do curl -fs "$S/" >/dev/null && break; sleep 0.2; done
 
@@ -81,7 +81,10 @@ check "a unit's page has its checks"           "$u" 'write 21 MB/s, read 70 MB/s
 check "  text from a node is escaped"          "$u" '&lt;script&gt;alert(1)&lt;/script&gt;'
 nocheck "  never raw"                          "$u" '<script>alert(1)'
 check "unknown unit: 404"                      "$(curl -s -o /dev/null -w '%{http_code}' "$S/unit/XKR-ZZZZZZ")" 404
-check "the CSV has every report"               "$(curl -fs "$S/reports.csv" | wc -l | tr -d ' ')" 3
+check "the same report sent twice"             "$(R=$(report XKR-EEEEE5 pass); post report "$R"; post report "$R")" 200200
+check "  is stored once"                       "$(curl -fs "$S/reports.csv" | grep -c EEEEE5)" 1
+check "a post from another web page: refused"  "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: text/plain' -d '{"scan":"XKR-AAAAA1"}' "$S/api/ship")" 415
+check "the CSV has every report"               "$(curl -fs "$S/reports.csv" | wc -l | tr -d ' ')" 4
 check "the units as JSON"                      "$(curl -fs "$S/api/units")" '"state": "testing"'
 check "FACTORY_TEST to copy onto a card"       "$(curl -fs "$S/FACTORY_TEST")" "STATION=$S"
 check "  with the burn time"                   "$(curl -fs "$S/FACTORY_TEST")" 'BURN_MINUTES=45'
@@ -99,5 +102,45 @@ check "a scan without a unit id"               "$(ship 'hello')" 'no unit id'
 post progress "{\"unit\":\"XKR-BBBBB2\",\"phase\":\"running\",\"step\":\"power\",\"started\":$(date +%s)}" >/dev/null
 sleep 1; post report "$(report XKR-BBBBB2 pass)" >/dev/null
 check "a failed unit that passes a retest ships" "$(ship XKR-BBBBB2)" '"ok": true'
+
+# ---- shipped: the records end there
+check "a shipped unit's report is refused"     "$(post report "$(report XKR-BBBBB2 fail)")" 403
+check "  and its progress"                     "$(post progress '{"unit":"XKR-BBBBB2","phase":"running","started":1}')" 403
+check "  and notes about it"                   "$(post event '{"unit":"XKR-BBBBB2","kind":"note","note":"x"}')" 409
+check "taken back for testing"                 "$(post event '{"unit":"XKR-BBBBB2","kind":"reopened"}')" 200
+check "  it must be tested again to ship"      "$(ship XKR-BBBBB2)" 'test it again first'
+check "  and can report again"                 "$(post report "$(report XKR-BBBBB2 pass again)")" 200
+check "  then it ships"                        "$(ship XKR-BBBBB2)" '"ok": true'
+
+# ---- units that pass but stand out
+m() { printf '{"unit":"%s","result":"pass","failed":[],"board":"zero3","checks":[],"finished":%s,"metrics":{"temp_max":%s,"write_mbs":%s}}' "$1" "$(date +%s)" "$2" "$3"; }
+for i in 0 1 2 3 4 5 6 7 8 9; do post report "$(m "XKR-GGGG0$i" $((65 + i % 4)) $((20 + i % 3)))" >/dev/null; done
+post report "$(m XKR-HHHHH1 82 21)" >/dev/null
+check "a hot unit among its siblings stops"    "$(ship XKR-HHHHH1)" 'hottest under load 82'
+check "  a normal one ships"                   "$(ship XKR-GGGG03)" '"ok": true'
+check "  an approval needs a reason"           "$(post event '{"unit":"XKR-HHHHH1","kind":"approved"}')" 400
+check "  approved with one, it ships"          "$(post event '{"unit":"XKR-HHHHH1","kind":"approved","note":"sensor next to the window"}'; ship XKR-HHHHH1)" '"ok": true'
+q=$(curl -fs "$S/quality")
+check "the quality page counts"                "$q" 'passed first time'
+check "  shows what fails"                     "$q" '<td>burn</td>'
+check "  marks the unusual unit"               "$q" '⚠ XKR-HHHHH1'
+check "  and says the records are intact"      "$q" 'nothing has been changed'
+
+# ---- records: permanent, backed up, changes show
+sleep 3
+V() { python3 -I "$HERE/producer/station.py" --verify --data "$1" 2>&1 || true; }
+sql() { python3 -I -c 'import sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+try: c.executescript(sys.argv[2]); c.commit(); print("done")
+except sqlite3.Error as e: print(e)' "$1" "$2"; }
+mkdir "$T/restore"; cp "$T"/backup/station-*.db "$T/restore/station.db"
+check "the backup restores and checks out"     "$(V "$T/restore")" 'as they were written'
+check "a report cannot be changed"             "$(sql "$T/restore/station.db" "UPDATE reports SET result='pass'")" 'permanent'
+check "  nor deleted"                          "$(sql "$T/restore/station.db" "DELETE FROM events")" 'permanent'
+sql "$T/restore/station.db" "DROP TRIGGER reports_u; UPDATE reports SET report=replace(report,'fail','pass'), result='pass' WHERE result='fail'" >/dev/null
+check "a change behind its back shows"         "$(V "$T/restore")" 'CHANGED: report'
+cp "$T"/backup/station-*.db "$T/restore/station.db"
+sql "$T/restore/station.db" "DROP TRIGGER events_d; DELETE FROM events WHERE id=2" >/dev/null
+check "  a removed log entry too"              "$(V "$T/restore")" 'CHANGED: entry'
 
 echo; (( fails == 0 )) && echo "all passed" || { echo "$fails failed"; cat "$T/station.log"; exit 1; }

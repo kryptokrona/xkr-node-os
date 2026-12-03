@@ -83,6 +83,7 @@ r=$(report); [[ -n "$r" ]] || cat "$T/n/out.txt"
 check "a good unit passes"                        "$r" '"result": "pass"'
 check "  the report names the unit"               "$r" '"unit": "XKR-T3ST42"'
 check "  and its serial and MAC"                  "$r" '"mac": "02:00:00:aa:bb:cc"'
+check "  the numbers for comparing units"         "$(tr -d '\n ' <<<"$r")" '"temp_max":55'
 check "  every check ran"                         "$(grep -o '"name": "[^"]*"' <<<"$r" | tr '\n' ' ')" '"power" "name": "link" "name": "download" "name": "card" "name": "memory" "name": "sync" "name": "burn"'
 check "  the station got it"                      "$(cat "$T"/reports/*.json 2>/dev/null)" '"result": "pass"'
 check "  the card has a copy"                     "$(cat "$T/n/xkrconf/factory-report.json" 2>/dev/null)" '"result": "pass"'

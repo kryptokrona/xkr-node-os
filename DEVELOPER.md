@@ -153,7 +153,7 @@ rootfs/            files copied into the image
   usr/local/lib/xkr-node/panel/  server.py (Python stdlib only) + static/ (built from panel-ui/, committed)
   usr/local/lib/xkr-node/led.py  WS2812B (NeoPixel): Adafruit PIO driver on the Pi 5, stdlib SPI on the Zero 3
 build/pi5-led-requirements.txt   Adafruit Pi 5 NeoPixel driver, pinned by hash (installed in /opt/xkr-led)
-build/             build-image.sh (Linux), chroot-setup.sh
+build/             build-image.sh (Linux), chroot-setup.sh, fetch-inputs.sh (pinned base image + xkr release), boot-test.sh (boots an image in QEMU)
 producer/          make-snapshot.sh, make_cards.py, unit_card.py (+ card.conf, assets/), station.py (factory test station), sign-release.sh, publish-update.sh, publish-node.sh (+ publish.conf)
 tools/             install-existing.sh + make-install-bundle.sh (a Debian machine already running a node), make-node-update.sh
 dev/               run-dev.sh, mock_xkrd.py, fake-admin.sh, fake-journal.sh, api-test.sh
@@ -213,6 +213,13 @@ Do steps 1–3 on a Linux ARM64 machine. A Pi 5 with a USB SSD is ideal: it buil
 
 Use high-endurance A2 cards (Samsung PRO Endurance, SanDisk High Endurance).
 
+### Building the image on GitHub
+Actions > **Image** > Run workflow builds the Nano's image without the chain on a native ARM64 runner, boots it in QEMU and keeps it as a build artifact for 7 days. With *publish* ticked it also becomes the release `image-<version>`, after the same approval as an update.
+
+- The base image is pinned in `boards/zero3.env` (`BASE_IMAGE`, `BASE_SHA256`). Armbian removes old community builds, so when the download fails, pin a newer one and test it on hardware.
+- `build/boot-test.sh` boots a copy of the image with a generic Ubuntu kernel. It checks the partitions growing, first boot, the services, the firewall, that SSH and mining are off and no account has a password, then sets a password in the panel, changes a setting and shuts down from the panel.
+- It does **not** test the board's own bootloader, kernel, device tree or LEDs: QEMU has no Orange Pi. Boot every new base image on a real board before shipping it.
+
 ### Chain bootstrap
 A node with no `chain.redb` runs `xkr-bootstrap` once, before xkrd starts. It fetches the chain from a web folder that holds `snapshot.json` and `chain.redb` (the `make-snapshot.sh` output, served by any web server):
 
@@ -257,10 +264,13 @@ python3 producer/make_cards.py --image out/xkr-node-zero3-….img --board zero3 
 - **Chain:** serves `snapshot/` (the `make-snapshot.sh` output) to the nodes, resumable. A gigabit port feeds 3 to 5 nodes at full card speed; more just take longer. Refresh it nightly into a new folder and swap a symlink while no rack is downloading.
 - **Units page** (`/`): every unit as testing, passed, failed, silent (no word for 10 minutes) or shipped. It shows the step and temperature while testing, what failed, the hottest temperature, card and download speeds, and what is downloading now. `/unit/XKR-…` has every report, check by check.
 - **Packing** (`/pack`): scan the QR code on the box card (a USB scanner types it in). Big green SHIP marks the unit shipped; red STOP for a failed, untested or retesting unit.
-- **Records:** `production/station/station.db` (SQLite) and `/reports.csv`: every test of every unit, with serial and MAC, for the test record per unit. `production/` is not in git.
+- **Quality page** (`/quality`): how many pass the first time, what fails, and every unit's temperatures and speeds side by side. A unit far from the others of its board (median and spread, from 9 units on) is marked unusual even if it passed. The packing page stops it until someone has looked and approved it, with a reason, on its page.
+- **Records:** every report and event (tested, approved, shipped, taken back, notes) goes into a log that can be added to but not edited. Each line holds the hash of the one before, so a change made behind the database's back shows on `/quality` and with `station.py --verify`. Someone who rewrites the whole chain could still hide it, so older backups are the proof.
+- **Backups:** the live database is in `~/.xkr-station` (keep it out of synced folders). Within a minute of a change a checked copy goes to `production/station-backup/` (`--backup` for another place): one per day, the last 60 days plus the first of every month. To restore, stop the station and copy one to `~/.xkr-station/station.db`.
+- **Only until it ships:** the station refuses and does not store anything from a shipped unit. A unit that comes back is taken back for testing on its page and must pass again. `/reports.csv` has every test with serial, MAC and numbers.
 - `/FACTORY_TEST` hands out a ready file for copying onto a card by hand.
 - The station trusts its network (anyone on it can post a report), so keep the rack on its own switch.
-- `dev/station-test.sh` runs `xkr-bootstrap` through it (with a resumed download), posts good and bad reports, checks the pages (and that node text is escaped) and the packing rules. CI runs it.
+- `dev/station-test.sh` runs `xkr-bootstrap` through it (with a resumed download), posts good and bad reports, checks the pages (and that node text is escaped), the packing rules, the comparison between units, and that changed records and a restored backup are recognised. CI runs it.
 
 ## Developing the panel on a laptop
 ```bash
