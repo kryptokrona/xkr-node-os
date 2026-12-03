@@ -20,9 +20,8 @@ sum=$(sha256sum "$T/snap/chain.redb" | cut -d' ' -f1)
 printf '{"height": 2631400, "top_block_hash": "%s", "bytes": 12582912, "sha256": "%s", "date": "2026-12-03"}\n' \
   "$(printf 'ab%.0s' {1..32})" "$sum" > "$T/snap/snapshot.json"
 echo '{"version": "1.0.0", "node": {"version": "2026.12.10"}}' > "$T/manifest.json"
-# a finished card.conf and a stand-in qrencode, next to a copy of the station
+# a stand-in qrencode, and a copy of the station (it saves its settings next to itself)
 mkdir -p "$T/bin" "$T/p"; cp -R "$HERE/producer" "$T/p/"; ln -s "$HERE/panel-ui" "$T/p/panel-ui"
-for k in MAKER_NAME MAKER_ADDRESS MAKER_CONTACT DOC_URL SOURCE_URL RADIO_ZERO3 RADIO_PI5; do echo "$k=test"; done > "$T/p/producer/card.conf"
 printf '#!/bin/sh\nprintf "##  ##\\\\n  ##  \\\\n##  ##\\\\n"\n' > "$T/bin/qrencode"; chmod +x "$T/bin/qrencode"
 PATH="$T/bin:$PATH" python3 -I "$T/p/producer/station.py" --updates-url "file://$T/manifest.json" --snapshot "$T/snap" --data "$T/data" --backup "$T/backup" --backup-every 1 --port $PORT --bind 127.0.0.1 \
   --burn-minutes 45 --quiet > "$T/station.log" 2>&1 & SRV=$!
@@ -161,6 +160,10 @@ check "  what helped is remembered"            "$(curl -fs "$S/unit/XKR-LLLLL2")
 cards=$(curl -fs "$S/cards")
 check "a passed unit's card can be printed"    "$cards" '/unit/XKR-LLLLL1'
 nocheck "  a failed unit's cannot"             "$cards" 'XKR-LLLLL2'
+check "no card without the company details"    "$cards" 'fill in: Company name'
+curl -fs -H 'Content-Type: application/json' -d '{"MAKER_NAME":"A & <b>Co</b>\nSOURCE_URL=x","MAKER_ADDRESS":"a","MAKER_CONTACT":"c","DOC_URL":"d"}' "$S/api/settings" >/dev/null
+check "  saved in the settings, escaped"       "$(curl -fs "$S/settings")" 'value="A &amp; &lt;b&gt;Co&lt;/b&gt; SOURCE_URL=x"'
+check "  and on the card"                      "$(curl -fs "$S/settings/card")" '<b>A &amp; &lt;b&gt;Co'
 pr() { curl -s -w '%{http_code}' "$S/cards/print?size=$1&units=$2"; }
 check "the card is made"                       "$(pr a4 XKR-LLLLL1)" 'https://xkr-lllll1.local'
 check "  not for a failed unit, also by hand"  "$(pr a4 XKR-LLLLL1,XKR-LLLLL2)" 409

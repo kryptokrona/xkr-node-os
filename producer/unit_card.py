@@ -14,8 +14,8 @@ Writes:
   units.csv               unit, date, board, image
 
 Open it in a browser and print at 100 % (no "fit to page"), two-sided.
-The maker details come from producer/card.conf (see card.conf for the keys). Unset keys print as
-[SET KEY IN card.conf], so an unfinished card can't go out by mistake.
+The company details are filled in on the test station's Settings page (saved in producer/card.conf).
+What is missing prints as [SET …], so an unfinished card can't go out by mistake.
 
 There is no setup code: the owner chooses the panel password on first visit.
 """
@@ -44,13 +44,20 @@ PANEL = HERE.parent / "panel-ui" / "public"   # the panel's own fonts and logo
 LOGO = PANEL / "logo.svg"
 
 BOARDS = {
-    "zero3": {"name": "XKR Node Nano", "power": "USB-C, 5 V, at least 3 A",
-              "radio_key": "RADIO_ZERO3"},
-    "pi5": {"name": "XKR Node", "power": "USB-C, 5.1 V, 5 A (27 W)",
-            "radio_key": "RADIO_PI5"},
+    "zero3": {"name": "XKR Node Nano", "power": "USB-C, 5 V, at least 3 A"},
+    "pi5": {"name": "XKR Node", "power": "USB-C, 5.1 V, 5 A (27 W)"},
 }
-CONF_KEYS = ["MAKER_NAME", "MAKER_ADDRESS", "MAKER_CONTACT", "DOC_URL", "SOURCE_URL",
-             "RADIO_ZERO3", "RADIO_PI5"]
+# What the EU wants on the product's papers: key: (label, hint, default). The manufacturer is whoever
+# puts the product on the market under their own name.
+FIELDS = {
+    "MAKER_NAME": ("Company name", "", ""),
+    "MAKER_ADDRESS": ("Postal address", "Street 1, 123 45 Town, Sweden", ""),
+    "MAKER_CONTACT": ("Email or website", "support@example.com", ""),
+    "DOC_URL": ("Link to the EU declaration of conformity", "A page on your website", ""),
+    "SOURCE_URL": ("Link to the source code", "", "https://github.com/kryptokrona/xkr-node-os"),
+    # the most the EU allows in each band, so true for any compliant board
+    "RADIO": ("Radio", "", "Wi-Fi 2.4 GHz (max 20 dBm) and 5 GHz (max 23 dBm), Bluetooth (max 20 dBm)"),
+}
 
 
 def rand32(n):
@@ -63,20 +70,16 @@ def hostname(unit):
 
 
 def load_conf():
-    conf = {}
-    if CONF_FILE.exists():
-        for line in CONF_FILE.read_text().splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                conf[k.strip()] = v.strip().strip('"')
-    missing = [k for k in CONF_KEYS if not conf.get(k)]
-    for k in missing:
-        conf[k] = f"[SET {k} IN card.conf]"
-    if missing:
-        print(f"warning: card.conf is missing {', '.join(missing)}; the card says so in capitals",
-              file=sys.stderr)
-    return conf
+    """The company details; missing ones are "[SET …]"."""
+    lines = CONF_FILE.read_text().splitlines() if CONF_FILE.exists() else []
+    conf = {k.strip(): v.strip() for k, _, v in (x.partition("=") for x in lines if not x.startswith("#"))}
+    return {k: conf.get(k) or default or f"[SET {label.upper()}]" for k, (label, _, default) in FIELDS.items()}
+
+
+def save_conf(values):
+    tmp = CONF_FILE.with_suffix(".tmp")
+    tmp.write_text("".join(f"{k}={' '.join(str(values.get(k) or '').split())[:200]}\n" for k in FIELDS))
+    os.replace(tmp, CONF_FILE)
 
 
 def make(conf_dir, board, image, out_dir):
@@ -220,7 +223,7 @@ def back(unit, board, conf):
             + "".join(f'<div class="help"><h2>{h}</h2>{t}</div>' for h, t in text)
             + f'<div class="legal"><div class="marks">{drawing(ASSETS / "ce-mark.svg", "ce")}{drawing(ASSETS / "weee-symbol.svg", "weee")}'
               f'<div><b>{c["MAKER_NAME"]}</b><br>{c["MAKER_ADDRESS"]}<br>{c["MAKER_CONTACT"]}<br>Model: {b["name"]} · Unit: {unit}</div></div>'
-              f'Radio: {c[b["radio_key"]]}<br>Do not put in household waste. Take it to a collection point for electrical and electronic '
+              f'Radio: {c["RADIO"]}<br>Do not put in household waste. Take it to a collection point for electrical and electronic '
               f'equipment.<br>Declaration of conformity: {c["DOC_URL"]}<br>Free software (GPL): source at {c["SOURCE_URL"]}</div></div>')
 
 

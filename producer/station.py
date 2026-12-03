@@ -18,6 +18,7 @@ on the rack's network. Cards get FACTORY_TEST with STATION=http://<this machine>
                        numbers side by side with the unusual ones marked
   GET  /cards          box cards of units that passed, to print: four A6 cards on an A4 sheet
   POST /api/event      {"unit", "kind": approved|reopened|note|repair, "note"} from a unit's page
+  GET  /settings       the company details printed on the box cards (POST /api/settings saves them)
   GET  /reports.csv    every report, one line each (for the test record per unit)
   GET  /api/units      the same as the front page, as JSON
 
@@ -448,7 +449,7 @@ background:var(--card);color:var(--fg);border:1px solid var(--line);border-radiu
 .strip b{font-weight:500}svg{display:block;width:100%;height:auto}svg a circle:hover{stroke:var(--fg);stroke-width:2}
 @media print{:root{color-scheme:light;--bg:#fff;--card:#fff;--line:#ccc;--fg:#000;--mut:#555}header,.noprint{display:none}}h2{font-size:16px;margin:22px 0 8px}
 input{font:inherit;font-size:28px;padding:14px 18px;width:100%;max-width:640px;background:var(--card);color:var(--fg);
-border:2px solid var(--line);border-radius:12px}input:focus{outline:none;border-color:var(--acc)}
+border:2px solid var(--line);border-radius:12px}label{display:block;margin:14px 0}label input{font-size:16px;padding:10px 12px;margin-top:6px;display:block;border-width:1px}input:focus{outline:none;border-color:var(--acc)}
 #verdict{margin-top:28px;font-size:64px;font-weight:800;letter-spacing:.02em}#why{font-size:20px;color:var(--mut)}
 .scroll{overflow-x:auto;border-radius:10px}.empty{padding:40px;text-align:center;color:var(--mut)}
 """
@@ -468,7 +469,7 @@ def ago(t):
 
 def page(title, body, nav="", refresh=0):
     links = "".join(f'<a href="{h}" class="{"on" if n == nav else ""}">{n}</a>'
-                    for n, h in (("Units", "/"), ("Pack", "/pack"), ("Cards", "/cards"), ("Quality", "/quality"), ("Reports (CSV)", "/reports.csv")))
+                    for n, h in (("Units", "/"), ("Pack", "/pack"), ("Cards", "/cards"), ("Quality", "/quality"), ("Reports (CSV)", "/reports.csv"), ("Settings", "/settings")))
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1">{meta}<title>{esc(title)} · XKR test station</title>'
@@ -711,9 +712,22 @@ def card_problem():
     """Why box cards would come out unfinished."""
     if not shutil.which("qrencode"):
         return "qrencode is not installed on this machine, so cards would have no QR code (Mac: brew install qrencode, Linux: apt install qrencode)"
-    conf = unit_card.load_conf()
-    miss = [k for k in unit_card.CONF_KEYS if conf[k].startswith("[SET ")]
-    return f"producer/card.conf is missing {', '.join(miss)}" if miss else None
+    miss = [unit_card.FIELDS[k][0] for k, v in unit_card.load_conf().items() if v.startswith("[SET ")]
+    return f"under Settings, fill in: {', '.join(miss)}" if miss else None
+
+
+def settings_page():
+    conf, rows = unit_card.load_conf(), ""
+    for k, (label, hint, _) in unit_card.FIELDS.items():
+        v = "" if conf[k].startswith("[SET ") else conf[k]
+        rows += f'<label>{esc(label)}<input name="{k}" maxlength="200" value="{esc(v)}" placeholder="{esc(hint)}"></label>'
+    return page("Settings", f"""<h1>Company details</h1><p class="mut">Printed on the back of every box card, as the law requires.</p>
+<form id="f">{rows}<p><button>Save</button> <a href="/settings/card" target="_blank">See an example card</a> <span id="msg" class="mut"></span></p></form>
+<p class="mut">Radio: the board has Wi-Fi and Bluetooth, so the bands and highest power must be stated. The text filled in is the most the EU allows;
+change it if the board's own test report says otherwise. Empty a field to get its standard text back.</p>
+<script>document.getElementById('f').onsubmit=async e=>{{e.preventDefault();const m=document.getElementById('msg');
+try{{const r=await fetch('/api/settings',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(Object.fromEntries(new FormData(e.target)))}});
+m.textContent=r.ok?'Saved':'Could not save'}}catch{{m.textContent='The station does not answer'}}}}</script>""", "Settings")
 
 
 def cards_page():
@@ -842,6 +856,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/cards/print":
             b = print_page(parse_qs(urlparse(self.path).query))
             return self.send(200, b) if b else self.send(409, page("Cards", '<p class="bad">One of these units may not have a card (yet).</p>'))
+        if path == "/settings":
+            return self.send(200, settings_page())
+        if path == "/settings/card":
+            return self.send(200, unit_card.cards_html([("XKR-PYA3VN", "zero3")]).encode())
         if path == "/quality":
             return self.send(200, quality())
         if path == "/reports.csv":
@@ -966,6 +984,12 @@ class Handler(BaseHTTPRequestHandler):
             if d is None:
                 return
             return self.json(200, ship(str(d.get("scan") or d.get("unit") or "")))
+        if path == "/api/settings":
+            d = self.body_json()
+            if d is None:
+                return
+            unit_card.save_conf(d)
+            return self.json(200, {"ok": True})
         if path == "/api/event":
             d = self.body_json()
             if d is None:
