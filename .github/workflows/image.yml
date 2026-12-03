@@ -62,7 +62,7 @@ jobs:
           if-no-files-found: ignore
       - name: Compress
         run: |
-          cd out && sudo chown -R "$USER" .
+          cd out && sudo chown -R "$USER:" .
           xz -T0 -6 "xkr-node-$BOARD-$VERSION.img"
           sha256sum "xkr-node-$BOARD-$VERSION.img.xz" | tee "xkr-node-$BOARD-$VERSION.img.xz.sha256"
           ls -lh
