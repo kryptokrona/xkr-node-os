@@ -142,7 +142,7 @@ def drawing(path, cls=""):
 def ribbon():
     """The panel's login backdrop: rows of waves at an angle that fade out from the middle. Solid
     greys instead of transparency, which some printers get wrong."""
-    cx, cy, a, out = 48.5, 45.0, math.radians(-40), []
+    cx, cy, a, out = 49.0, 45.0, math.radians(-40), []
     for row in range(-8, 9):
         for col in range(-6, 7):
             u, v = col * 20.4, row * 13.0
@@ -152,29 +152,33 @@ def ribbon():
                 g = round(18 + 26 * fade)
                 out.append(f'<use href="#wave" fill="rgb({g},{g},{g})" transform="translate({x:.1f} {y:.1f}) rotate(-40) scale(.125) translate(-88 -27)"/>')
     wave = re.search(r'<path[^>]*\bd="([^"]+)"', LOGO.read_text(), flags=re.S).group(1)
-    return f'<svg class="ribbon" viewBox="0 0 97 140"><defs><path id="wave" d="{wave}"/></defs>{"".join(out)}</svg>'
+    return f'<svg class="ribbon" preserveAspectRatio="xMidYMin slice" viewBox="0 0 98 138"><defs><path id="wave" d="{wave}"/></defs>{"".join(out)}</svg>'
 
 
 # ---------------------------------------------------------------- the card
+TICKS = ",".join(f"linear-gradient(#fff,#fff) {x} 2mm {y} 0/.2mm 2mm no-repeat,linear-gradient(#fff,#fff) {x} 0 {y} 2mm/2mm .2mm no-repeat"
+                 for x in ("left", "right") for y in ("top", "bottom"))
 CSS = """
 *{box-sizing:border-box;margin:0}
 body{background:#888;font-family:Montserrat,Helvetica,Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-.sheet{width:105mm;height:148mm;background:#fff;margin:12px auto;display:grid;grid-template-columns:repeat(var(--n),105mm);grid-auto-rows:148mm;break-after:page;overflow:hidden}
-.sheet.a4{width:210mm;height:296mm}
+.sheet{width:105mm;height:148mm;background:#fff;margin:12px auto;break-after:page;overflow:hidden}
 .sheet:last-of-type{break-after:auto}
-.side{width:105mm;height:148mm;overflow:hidden;position:relative}
-.a4 .front{outline:.1mm solid #bbb}
+.side{width:98mm;height:138.1mm;position:relative}
+.a6 .side{zoom:1.0717}
+/* Printers leave the edge of the paper white. So the cards on an A4 sheet are a little smaller than A6,
+   the dark runs 2 mm past them, and white ticks in those 2 mm show where to cut. */
+.sheet.a4{width:210mm;height:296mm;padding:9.9mm 7mm;display:grid;grid-template-columns:98mm 98mm;grid-auto-rows:138.1mm}
+.a4 .front::before{content:"";position:absolute;inset:-2mm;background:TICKS,#121212}
 .mono{font-family:'Roboto Mono',Menlo,Consolas,monospace}
 
-.front{padding:4mm}
-.dark{position:relative;height:100%;border-radius:5mm;overflow:hidden;background:#121212;color:#fff;padding:8mm 6mm 5mm;display:flex;flex-direction:column;align-items:center;text-align:center}
+.dark{position:relative;z-index:1;height:100%;overflow:hidden;background:#121212;color:#fff;padding:7.5mm 6.5mm 5.5mm;display:flex;flex-direction:column;align-items:center;text-align:center}
 .dark>*{position:relative}
 .dark>.ribbon{position:absolute;inset:0;width:100%;height:100%}
 .logo{display:block;width:20mm;fill:#0eff6b}
 .logo path{fill:inherit}
 h1{font-size:8.6mm;font-weight:400;line-height:1.1;margin-top:4.5mm}
 .sub{font-size:2.9mm;line-height:1.45;color:#b9b9b9;margin-top:2mm}
-.qr{width:38mm;height:38mm;padding:4mm;background:#fff;border-radius:3mm;margin-top:5mm}
+.qr{width:36.5mm;height:36.5mm;padding:4mm;background:#fff;border-radius:3mm;margin-top:4.5mm}
 .qr svg{display:block;width:100%}
 .addr{color:#0eff6b;font-size:3.9mm;margin-top:3.5mm}
 .steps{width:100%;display:grid;grid-template-columns:1fr 1fr;gap:2mm;margin-top:auto;text-align:left}
@@ -183,8 +187,8 @@ h1{font-size:8.6mm;font-weight:400;line-height:1.1;margin-top:4.5mm}
 .steps i{font-style:normal;color:#0eff6b;margin-right:1.2mm}
 .foot{font-size:2.3mm;color:#999;margin-top:3.2mm}
 
-.back{padding:8mm 8mm 7mm;display:flex;flex-direction:column;color:#222;font-size:2.75mm;line-height:1.42}
-.head{display:flex;align-items:center;gap:3mm;font-size:4mm;color:#000;margin-bottom:4mm}
+.back{padding:6mm;display:flex;flex-direction:column;color:#222;font-size:2.5mm;line-height:1.4}
+.head{display:flex;align-items:center;gap:3mm;font-size:4mm;color:#000;margin-bottom:3.2mm}
 .head .logo{width:13mm;fill:#000}
 .head .mono{margin-left:auto;font-size:3mm}
 .help{border:.2mm solid #bbb;border-radius:2.4mm;padding:2.6mm 3.2mm 2.8mm;margin-bottom:2.4mm}
@@ -194,7 +198,7 @@ h2{font-size:3.2mm;font-weight:400;color:#000;margin-bottom:.8mm}
 .marks .ce{height:7mm}.marks .weee{height:12mm}
 .marks svg{flex:none}
 .legal b{font-weight:400;color:#000;font-size:2.5mm}
-"""
+""".replace("TICKS", TICKS)
 
 
 def front(unit, board):
@@ -236,7 +240,7 @@ def cards_html(units, a6=True, top=""):
         if not a6:
             backs = [backs[k] for k in (1, 0, 3, 2)]       # turned over its long edge, left is right
         for side in ("".join(front(u, b) for u, b in some), "".join(backs)):
-            sheets += f'<section class="sheet{"" if a6 else " a4"}" style="--n:{1 if a6 else 2}">{side}</section>'
+            sheets += f'<section class="sheet {"a6" if a6 else "a4"}">{side}</section>'
     fonts = "".join(f"@font-face{{font-family:'{name}';src:url(data:font/woff2;base64,{base64.b64encode((PANEL / 'fonts' / file).read_bytes()).decode()})}}"
                     for name, file in (("Montserrat", "Montserrat-Regular.woff2"), ("Roboto Mono", "RobotoMono-Regular.woff2")))
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Box cards</title><style>{fonts}'

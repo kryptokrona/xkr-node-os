@@ -765,7 +765,7 @@ def print_page(query):
           + json.dumps(want) + ")await fetch('/api/event',{method:'POST',headers:{'Content-Type':'application/json'},"
           "body:JSON.stringify({unit:u,kind:'printed'})});location='/cards'};")
     top = ('<div class="bar" style="padding:12px;background:#fff;font-size:15px"><button id="p">Print</button> two-sided (turn over the long edge), at 100 % (no "fit to page")'
-           f'{"" if a6 else ", then cut along the thin lines"}. Came out fine? <button id="ok">Take off the list</button></div><script>'
+           f'{", borderless if the printer can" if a6 else ", then cut from tick to tick"}. Came out fine? <button id="ok">Take off the list</button></div><script>'
            f'addEventListener("DOMContentLoaded",()=>{{{js}}})</script>')
     return unit_card.cards_html([(u, boards[u]) for u in want], a6, top).encode()
 
