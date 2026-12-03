@@ -19,7 +19,12 @@ head -c 12582912 /dev/urandom > "$T/snap/chain.redb"
 sum=$(sha256sum "$T/snap/chain.redb" | cut -d' ' -f1)
 printf '{"height": 2631400, "top_block_hash": "%s", "bytes": 12582912, "sha256": "%s", "date": "2026-12-03"}\n' \
   "$(printf 'ab%.0s' {1..32})" "$sum" > "$T/snap/snapshot.json"
-python3 -I "$HERE/producer/station.py" --snapshot "$T/snap" --data "$T/data" --backup "$T/backup" --backup-every 1 --port $PORT --bind 127.0.0.1 \
+echo '{"version": "1.0.0", "node": {"version": "2026.12.10"}}' > "$T/manifest.json"
+# a finished card.conf and a stand-in qrencode, next to a copy of the station
+mkdir -p "$T/bin" "$T/p"; cp -R "$HERE/producer" "$T/p/"; ln -s "$HERE/panel-ui" "$T/p/panel-ui"
+for k in MAKER_NAME MAKER_ADDRESS MAKER_CONTACT DOC_URL SOURCE_URL RADIO_ZERO3 RADIO_PI5; do echo "$k=test"; done > "$T/p/producer/card.conf"
+printf '#!/bin/sh\nprintf "##  ##\\\\n  ##  \\\\n##  ##\\\\n"\n' > "$T/bin/qrencode"; chmod +x "$T/bin/qrencode"
+PATH="$T/bin:$PATH" python3 -I "$T/p/producer/station.py" --updates-url "file://$T/manifest.json" --snapshot "$T/snap" --data "$T/data" --backup "$T/backup" --backup-every 1 --port $PORT --bind 127.0.0.1 \
   --burn-minutes 45 --quiet > "$T/station.log" 2>&1 & SRV=$!
 for _ in $(seq 30); do curl -fs "$S/" >/dev/null && break; sleep 0.2; done
 
@@ -58,8 +63,8 @@ check "  only the rest was fetched"            "$(python3 -c 'import json,sys;d=
 # ---- reports and progress
 post() { curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary "$2" "$S/api/$1"; }
 report() {   # report UNIT pass|fail [detail]
-  printf '{"unit":"%s","result":"%s","failed":%s,"started":%s,"finished":%s,"board":"zero3","serial":"abc123","mac":"02:00:00:00:00:01","checks":[{"name":"card","status":"pass","value":"write 21 MB/s, read 70 MB/s","detail":""},{"name":"burn","status":"%s","value":"max 71 °C","detail":"%s"}]}' \
-    "$1" "$2" "$([[ $2 == fail ]] && echo '["burn"]' || echo '[]')" "$(( $(date +%s) - 3600 ))" "$(date +%s)" "$2" "${3:-}"
+  printf '{"unit":"%s","result":"%s","failed":%s,"started":%s,"finished":%s,"board":"zero3","serial":"board-%s","mac":"02:00:00:00:00:01","checks":[{"name":"card","status":"pass","value":"write 21 MB/s, read 70 MB/s","detail":""},{"name":"burn","status":"%s","value":"max 71 °C","detail":"%s"}]}' \
+    "$1" "$2" "$([[ $2 == fail ]] && echo '["burn"]' || echo '[]')" "$(( $(date +%s) - 3600 ))" "$(date +%s)" "$1" "$2" "${3:-}"
 }
 check "a progress ping"                        "$(post progress '{"unit":"XKR-AAAAA1","phase":"running","step":"burn","started":1,"temp":64,"burn_left":1500}')" 200
 check "a pass report"                          "$(post report "$(report XKR-AAAAA1 pass)")" 200
@@ -125,6 +130,42 @@ check "the quality page counts"                "$q" 'passed first time'
 check "  shows what fails"                     "$q" '<td>burn</td>'
 check "  marks the unusual unit"               "$q" '⚠ XKR-HHHHH1'
 check "  and says the records are intact"      "$q" 'nothing has been changed'
+
+# ---- parts, mix-ups, the shelf
+p() {   # p UNIT BOARD-SERIAL CARD-CID [days ago] [xkrd]
+  printf '{"unit":"%s","result":"pass","failed":[],"board":"zero3","serial":"%s","xkrd":"%s","node_version":"2026.12.10","checks":[],"finished":%s,"card":{"cid":"%s","manfid":"0x000003","name":"SN64G","serial":"0x1","date":"09/2026","gb":64}}' \
+    "$1" "$2" "${5:-1.0.0}" "$(( $(date +%s) - ${4:-0} * 86400 ))" "$3"; }
+post report "$(p XKR-JJJJJ1 b1 c1)" >/dev/null; post report "$(p XKR-JJJJJ2 b1 c2)" >/dev/null
+check "a board tested again as another unit"   "$(ship XKR-JJJJJ1)" 'its board is now in XKR-JJJJJ2'
+check "  the new unit ships"                   "$(ship XKR-JJJJJ2)" '"ok": true'
+post report "$(p XKR-JJJJJ3 b1 c3)" >/dev/null
+check "a board that was already shipped"       "$(ship XKR-JJJJJ3)" 'already shipped as XKR-JJJJJ2'
+post report "$(p XKR-JJJJJ4 b4 c4)" >/dev/null; post report "$(p XKR-JJJJJ4 b5 c4)" >/dev/null
+check "a card moved to another board"          "$(ship XKR-JJJJJ4)" 'now on another board'
+post report "$(p XKR-JJJJJ5 b6 c6 60 1.0.0-alpha-2)" >/dev/null
+check "60 days on the shelf, older software"   "$(ship XKR-JJJJJ5)" 'xkrd 1.0.0-alpha-2 (now 1.0.0)'
+post report "$(p XKR-JJJJJ6 b7 c7 60)" >/dev/null
+check "  current software may wait"            "$(ship XKR-JJJJJ6)" '"ok": true'
+check "SD cards by batch"                      "$(curl -fs "$S/quality")" '<td>SanDisk SN64G 64 GB</td><td>09/2026</td>'
+check "odd values do no harm"                  "$(post report '{"unit":"XKR-KKKKK1","result":"pass","checks":[1,{"name":{}}],"finished":"x","metrics":[],"failed":7,"card":3}'; curl -s -o /dev/null -w ' %{http_code}' "$S/"; curl -s -o /dev/null -w ' %{http_code}' "$S/quality")" '200 200 200'
+
+# ---- repair help
+post report "$(report XKR-LLLLL1 fail)" >/dev/null
+check "a failed unit says what to try"         "$(curl -fs "$S/unit/XKR-LLLLL1")" 'Reseat the heatsink'
+check "  a repair is noted"                    "$(post event '{"unit":"XKR-LLLLL1","kind":"repair","check":"burn","fix":"New thermal pad"}')" 200
+check "  only a known one"                     "$(post event '{"unit":"XKR-LLLLL1","kind":"repair","check":"burn","fix":"Hit it"}')" 400
+post report "$(report XKR-LLLLL1 pass fixed)" >/dev/null; post report "$(report XKR-LLLLL2 fail)" >/dev/null
+check "  what helped is remembered"            "$(curl -fs "$S/unit/XKR-LLLLL2")" 'New thermal pad</td><td class="mut">helped 1 of 1 times'
+
+# ---- box cards
+cards=$(curl -fs "$S/cards")
+check "a passed unit's card can be printed"    "$cards" '/unit/XKR-LLLLL1'
+nocheck "  a failed unit's cannot"             "$cards" 'XKR-LLLLL2'
+pr() { curl -s -w '%{http_code}' "$S/cards/print?size=$1&units=$2"; }
+check "the card is made"                       "$(pr a4 XKR-LLLLL1)" 'https://xkr-lllll1.local'
+check "  not for a failed unit, also by hand"  "$(pr a4 XKR-LLLLL1,XKR-LLLLL2)" 409
+post event '{"unit":"XKR-LLLLL1","kind":"printed"}' >/dev/null
+nocheck "  printed: off the list"              "$(curl -fs "$S/cards")" '/unit/XKR-LLLLL1'
 
 # ---- records: permanent, backed up, changes show
 sleep 3

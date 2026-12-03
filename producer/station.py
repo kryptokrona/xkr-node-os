@@ -16,7 +16,8 @@ on the rack's network. Cards get FACTORY_TEST with STATION=http://<this machine>
   GET  /pack           the packing page: scan the box card's QR code, see SHIP or STOP
   GET  /quality        how the production is doing: first-pass yield, what fails, every unit's
                        numbers side by side with the unusual ones marked
-  POST /api/event      {"unit", "kind": approved|reopened|note, "note"} from a unit's page
+  GET  /cards          box cards of units that passed, to print: four A6 cards on an A4 sheet
+  POST /api/event      {"unit", "kind": approved|reopened|note|repair, "note"} from a unit's page
   GET  /reports.csv    every report, one line each (for the test record per unit)
   GET  /api/units      the same as the front page, as JSON
 
@@ -53,9 +54,13 @@ import statistics
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import unit_card  # noqa: E402
 
 UNIT_RE = re.compile(r"XKR-(?:[0-9A-Z]{6}|DEV)")
 SNAPSHOT_FILES = {"snapshot.json": "application/json", "chain.redb": "application/octet-stream",
@@ -75,6 +80,21 @@ METRICS = {
 }
 MIN_SIBLINGS = 8                # compare a unit only when this many others of its board are known
 EVENTS = {"approved": "Approve", "note": "Add note", "reopened": "Take back for testing"}
+LATEST = {}                     # {"xkrd": version, "node": version} of the stable release
+SD_MAKERS = {0x02: "Kioxia/Toshiba", 0x03: "SanDisk", 0x1b: "Samsung", 0x1d: "ADATA", 0x27: "Phison",
+             0x28: "Lexar", 0x41: "Kingston", 0x74: "Transcend", 0x9f: "Kingston"}
+# what to try when a check fails; the station counts which of them helped
+FIXES = {
+    "power": ["Other power supply", "Other USB-C cable"],
+    "power under load": ["Other power supply", "Other USB-C cable"],
+    "link": ["Other network cable", "Other switch port", "Other board"],
+    "download": ["Start the test again", "Other network cable", "Other SD card"],
+    "card": ["Take the card out and put it back", "Other SD card"],
+    "memory": ["Start the test again", "Other board"],
+    "sync": ["Check the rack's internet connection", "Start the test again", "Write the card again"],
+    "burn": ["Reseat the heatsink", "New thermal pad", "Clear the vents and refit the case", "Other board"],
+    "node after load": ["Start the test again", "Other SD card", "Other power supply"],
+}
 DOWNLOADS = {}                  # id -> {ip, file, sent, total, start, started}
 DL_LOCK = threading.Lock()
 
@@ -194,6 +214,18 @@ def check(report, name):
     return {}
 
 
+def remembered(f):
+    """Reports never change, so what is worked out from all of them holds until the next one comes in."""
+    memo = {}
+
+    def g(c):
+        n = c.execute("SELECT MAX(id) FROM reports").fetchone()[0]
+        if memo.get("n", -1) != n:
+            memo.update(n=n, v=f(c))
+        return memo["v"]
+    return g
+
+
 def unusual(reports):
     """{unit: [why]}: numbers far from the other units of the same board (median and MAD, so a few
     bad units do not hide each other). `reports` is {unit: its latest report}."""
@@ -216,9 +248,15 @@ def unusual(reports):
     return out
 
 
+@remembered
 def latest_reports(c):
     return {r["unit"]: json.loads(r["report"]) for r in c.execute(
         "SELECT unit, report FROM reports WHERE id IN (SELECT MAX(id) FROM reports GROUP BY unit)")}
+
+
+@remembered
+def odd_units(c):
+    return unusual(latest_reports(c))
 
 
 def approved(c, unit):
@@ -228,13 +266,128 @@ def approved(c, unit):
     return bool(e) and e["kind"] == "approved"
 
 
+def vkey(v):
+    """Sortable version: 1.0.0-alpha < 1.0.0-alpha-2 < 1.0.0, 2026.12.02 < 2026.12.10 (as xkr-admin)."""
+    main, _, pre = re.sub(r"^local-|-local$", "", str(v)).partition("-")
+    return ([int(x) for x in re.findall(r"\d+", main)], not pre,
+            [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"[.-]", pre)])
+
+
+def updates_loop():
+    while A.updates_url:
+        try:
+            with urllib.request.urlopen(A.updates_url, timeout=20) as r:
+                m = json.loads(r.read(65536))
+            LATEST.update(xkrd=str(m["version"]), node=str((m.get("node") or {}).get("version") or ""))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass                                       # offline: the last known versions stay
+        time.sleep(6 * 3600)
+
+
+def outdated(rep):
+    """A unit that has been on the shelf while newer software came out."""
+    age = (time.time() - (rep.get("finished") or 0)) / 86400
+    if age < A.shelf_days:
+        return []
+    old = [f"{name} {rep[k]} (now {LATEST[n]})" for name, k, n in (("xkrd", "xkrd", "xkrd"), ("node software", "node_version", "node"))
+           if rep.get(k) and LATEST.get(n) and vkey(LATEST[n]) > vkey(rep[k])]
+    return [f"tested {age:.0f} days ago with older software: {', '.join(old)}"] if old else []
+
+
+@remembered
+def replaced(c):
+    """{unit: why} for units whose board or SD card has since been tested in another unit. The newest
+    test is right: a board can only be in one place."""
+    owner, out = {}, {}
+    for r in c.execute("SELECT unit, report FROM reports WHERE id IN (SELECT MAX(id) FROM reports GROUP BY unit) ORDER BY id DESC"):
+        rep = json.loads(r["report"])
+        for what, v in (("board", rep.get("serial")), ("SD card", (rep.get("card") or {}).get("cid"))):
+            if v and owner.setdefault((what, v), r["unit"]) != r["unit"]:
+                out.setdefault(r["unit"], f"its {what} is now in {owner[what, v]}")
+    return out
+
+
+def moved(c, unit):
+    """The unit's card was put in another board between two tests."""
+    two = [json.loads(r["report"]).get("serial") for r in
+           c.execute("SELECT report FROM reports WHERE unit=? ORDER BY id DESC LIMIT 2", (unit,))]
+    return [f"now on another board ({two[0]}) than in its test before ({two[1]})"] if len(two) == 2 and all(two) and two[0] != two[1] else []
+
+
+def warnings(c, unit, odd, rep):
+    """Why a unit that passed should be looked at before it goes out; an approval clears it."""
+    if not rep or approved(c, unit):
+        return []
+    was = [u for u, why in replaced(c).items() if why.endswith(unit) and is_shipped(c, u)]
+    return odd.get(unit, []) + moved(c, unit) + outdated(rep) + [f"this board or card was already shipped as {u}" for u in was]
+
+
+def blocker(c, unit):
+    """None if the unit may go in its box, else why not."""
+    u = c.execute("SELECT * FROM units WHERE unit=?", (unit,)).fetchone()
+    last = c.execute("SELECT * FROM reports WHERE unit=? ORDER BY id DESC LIMIT 1", (unit,)).fetchone()
+    if not u or not last:
+        return f"{unit} has no test report: test it first"
+    if last["result"] != "pass":
+        return f"{unit} FAILED its last test: do not ship"
+    prog = json.loads(u["progress"] or "{}")
+    if prog.get("phase") == "running" and (prog.get("started") or 0) > last["received"]:
+        return f"{unit} is being tested again: wait for the result"
+    e = c.execute("SELECT kind FROM events WHERE unit=? AND kind IN ('tested','reopened') ORDER BY id DESC LIMIT 1", (unit,)).fetchone()
+    if e and e["kind"] == "reopened":
+        return f"{unit} was taken back: test it again first"
+    gone = replaced(c).get(unit)
+    if gone:
+        return f"{unit} no longer exists: {gone}"
+    look = warnings(c, unit, odd_units(c), json.loads(last["report"]))
+    return f"{unit} passed, but: {'; '.join(look)}. Look at it, then approve it on its page." if look else None
+
+
+def fix_stats(c):
+    """{(check, fix): [helped, tried]}: did the next test of that unit pass the check?"""
+    out, waiting = {}, {}
+    for e in c.execute("SELECT unit, kind, detail FROM events WHERE kind IN ('repair','tested') ORDER BY id"):
+        d = json.loads(e["detail"])
+        if e["kind"] == "repair":
+            waiting.setdefault(e["unit"], set()).add((d["check"], d["fix"]))
+        else:
+            for key in waiting.pop(e["unit"], ()):
+                n = out.setdefault(key, [0, 0])
+                n[0] += key[0] not in d["failed"]
+                n[1] += 1
+    return out
+
+
+def sd_name(card):
+    try:
+        maker = SD_MAKERS.get(int(card.get("manfid") or "0", 16), card.get("manfid"))
+    except ValueError:
+        maker = card.get("manfid")
+    return " ".join(str(x) for x in (maker, card.get("name"), f'{card.get("gb")} GB' if card.get("gb") else "") if x)
+
+
+def clean_report(d):
+    """Only the shapes the pages expect; a node's report is input like any other."""
+    text = lambda v: str(v)[:500] if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ""
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e12 else 0
+    out = {k: text(d.get(k)) for k in ("unit", "result", "board", "model", "serial", "mac", "node_version", "image_version", "xkrd")}
+    out.update({k: int(num(d.get(k))) for k in ("started", "finished", "memory_mb")})
+    out["failed"] = [text(x) for x in d["failed"][:50]] if isinstance(d.get("failed"), list) else []
+    out["checks"] = [{k: text(ch.get(k)) for k in ("name", "status", "value", "detail")} for ch in d["checks"][:50] if isinstance(ch, dict)]
+    m = d.get("metrics") if isinstance(d.get("metrics"), dict) else {}
+    out["metrics"] = {k: num(m[k]) for k in (*METRICS, "link_mbps", "sync_s") if num(m.get(k))}
+    if isinstance(d.get("card"), dict):
+        out["card"] = {k: text(d["card"].get(k)) for k in ("cid", "manfid", "name", "serial", "date", "gb")}
+    return out
+
+
 def units():
     """Every unit with its state, newest first."""
     now = int(time.time())
     out = []
     with DB_LOCK, db() as c:
         rows = c.execute("SELECT * FROM units ORDER BY last_seen DESC").fetchall()
-        odd = unusual(latest_reports(c))
+        odd, gone = odd_units(c), replaced(c)
         for u in rows:
             last = c.execute("SELECT * FROM reports WHERE unit=? ORDER BY id DESC LIMIT 1", (u["unit"],)).fetchone()
             n = c.execute("SELECT COUNT(*) FROM reports WHERE unit=?", (u["unit"],)).fetchone()[0]
@@ -244,6 +397,8 @@ def units():
             testing = prog.get("phase") == "running" and (not last or started > (rep.get("finished") or 0))
             if u["shipped"]:
                 st = "shipped"
+            elif u["unit"] in gone and not testing:
+                st = "replaced"
             elif testing:
                 st = "silent" if now - u["last_seen"] > SILENT_AFTER else "testing"
             elif last:
@@ -256,7 +411,8 @@ def units():
                 "temp": prog.get("temp") if testing else None, "burn_left": prog.get("burn_left") if testing else None,
                 "height": prog.get("height") if testing else None, "network_height": prog.get("network_height") if testing else None,
                 "result": last["result"] if last else None, "failed": rep.get("failed") or [],
-                "unusual": [] if testing or approved(c, u["unit"]) else odd.get(u["unit"], []),
+                "unusual": [] if testing or u["shipped"] else warnings(c, u["unit"], odd, rep),
+                "replaced": gone.get(u["unit"]),
                 "temp_max": check(rep, "burn").get("value"), "card": check(rep, "card").get("value"),
                 "download": check(rep, "download").get("value"), "link": check(rep, "link").get("value"),
                 "serial": rep.get("serial"), "mac": rep.get("mac"), "board": rep.get("board"),
@@ -283,7 +439,7 @@ td a{color:var(--fg)}.mut{color:var(--mut)}td.mut{white-space:normal;min-width:2
 .b{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:600;border:1px solid}
 .b.pass,.b.shipped{color:var(--ok);border-color:var(--ok)}.b.fail{color:var(--bad);border-color:var(--bad)}
 .b.testing{color:var(--info);border-color:var(--info)}.b.silent,.b.waiting{color:var(--warn);border-color:var(--warn)}
-.b.skip,.b.info{color:var(--mut);border-color:var(--line)}
+.b.skip,.b.info,.b.replaced{color:var(--mut);border-color:var(--line)}
 .bad{color:var(--bad)}.warn{color:var(--warn);white-space:normal}td .warn{display:inline-block;min-width:220px}
 button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 button:hover{border-color:var(--acc)}textarea{font:inherit;width:100%;max-width:640px;display:block;margin:8px 0;padding:8px 10px;
@@ -312,7 +468,7 @@ def ago(t):
 
 def page(title, body, nav="", refresh=0):
     links = "".join(f'<a href="{h}" class="{"on" if n == nav else ""}">{n}</a>'
-                    for n, h in (("Units", "/"), ("Pack", "/pack"), ("Quality", "/quality"), ("Reports (CSV)", "/reports.csv")))
+                    for n, h in (("Units", "/"), ("Pack", "/pack"), ("Cards", "/cards"), ("Quality", "/quality"), ("Reports (CSV)", "/reports.csv")))
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1">{meta}<title>{esc(title)} · XKR test station</title>'
@@ -347,8 +503,10 @@ def front():
                 what += f' · {esc(u["temp"])} °C'
         elif u["failed"]:
             what = '<span class="bad">' + esc(", ".join(u["failed"])) + "</span>"
+        elif u["state"] == "replaced":
+            what = f'<span class="mut">{esc(u["replaced"])}</span>'
         elif u["unusual"] and u["state"] == "pass":
-            what = '<span class="warn">unusual: ' + esc("; ".join(u["unusual"])) + "</span>"
+            what = '<span class="warn">look at it: ' + esc("; ".join(u["unusual"])) + "</span>"
         else:
             what = ""
         rows.append(
@@ -384,9 +542,23 @@ def unit_page(unit):
                  f'{ago(u["last_seen"])} from {esc(u["ip"])}</p>')
     with DB_LOCK, db() as c:
         events = c.execute("SELECT * FROM events WHERE unit=? ORDER BY id", (unit,)).fetchall()
-        odd = [] if approved(c, unit) else unusual(latest_reports(c)).get(unit, [])
+        last = json.loads(reps[0]["report"]) if reps else {}
+        odd = [] if u["shipped"] else warnings(c, unit, odd_units(c), last)
+        gone, stats = replaced(c).get(unit), fix_stats(c)
+    if gone:
+        body += f'<p class="warn">This unit no longer exists: {esc(gone)}.</p>'
     if odd:
-        body += f'<p class="warn">Stands out from the other units: {esc("; ".join(odd))}</p>'
+        body += f'<p class="warn">Look at it before it ships: {esc("; ".join(odd))}</p>'
+    if last.get("failed") and not u["shipped"]:
+        rows = ""
+        for f in last["failed"]:
+            rate = lambda x: (stats.get((f, x), [0, 0])[0] + 0.5) / (stats.get((f, x), [0, 0])[1] + 1)
+            for x in sorted(FIXES.get(f, []), key=rate, reverse=True):          # what helped most comes first
+                a, b = stats.get((f, x), [0, 0])
+                rows += (f'<tr><td>{esc(f)}</td><td>{esc(x)}</td><td class="mut">{f"helped {a} of {b} times" if b else "not tried yet"}</td>'
+                         f'<td><button data-kind="repair" data-check="{esc(f)}" data-fix="{esc(x)}">I did this</button></td></tr>')
+        if rows:
+            body += f'<div class="noprint"><h2>What to try</h2><div class="scroll"><table>{rows}</table></div><p class="mut">Then test it again.</p></div>'
     if events:
         lines = ""
         for e in events:
@@ -395,7 +567,7 @@ def unit_page(unit):
             lines += (f'<tr><td>{datetime.datetime.fromtimestamp(e["at"]):%Y-%m-%d %H:%M}</td><td>{esc(e["kind"])}</td>'
                       f'<td class="mut">{esc(text)}</td></tr>')
         body += f'<h2>History</h2><div class="scroll"><table>{lines}</table></div>'
-    kinds = ["reopened"] if u["shipped"] else ["approved", "note"]
+    kinds = ["reopened"] if u["shipped"] else (["approved"] if odd and last.get("result") == "pass" else []) + ["note"]
     body += ('<div class="noprint"><textarea id="note" rows="2" placeholder="What you saw or did"></textarea>'
              + " ".join(f'<button data-kind="{k}">{EVENTS[k]}</button>' for k in kinds)
              + f' <span id="err" class="bad"></span></div><script>const UNIT="{unit}";{EVENT_JS}</script>')
@@ -405,9 +577,10 @@ def unit_page(unit):
         rep = json.loads(r["report"])
         when = datetime.datetime.fromtimestamp(r["received"]).strftime("%Y-%m-%d %H:%M")
         took = (rep.get("finished") or 0) - (rep.get("started") or 0)
-        info = " · ".join(esc(x) for x in (rep.get("board"), rep.get("model"), f'serial {rep.get("serial")}',
-                                            f'MAC {rep.get("mac")}', f'{rep.get("memory_mb")} MiB',
-                                            f'node {rep.get("node_version")}', f'xkrd {rep.get("xkrd")}') if x)
+        info = " · ".join(esc(x) for x in (rep.get("board"), rep.get("model"),
+                                            *(t.format(rep[k]) for k, t in (("serial", "serial {}"), ("mac", "MAC {}"), ("memory_mb", "{} MiB"),
+                                                                            ("node_version", "node {}"), ("xkrd", "xkrd {}")) if rep.get(k)),
+                                            rep.get("card") and f'SD card {sd_name(rep["card"])}, made {rep["card"].get("date")}, serial {rep["card"].get("serial")}') if x)
         rows = "".join(f'<tr><td>{esc(ch.get("name"))}</td><td><span class="b {esc(ch.get("status"))}">'
                        f'{esc(ch.get("status"))}</span></td><td>{esc(ch.get("value"))}</td>'
                        f'<td class="mut">{esc(ch.get("detail"))}</td></tr>' for ch in rep.get("checks") or [])
@@ -420,7 +593,7 @@ def unit_page(unit):
 EVENT_JS = """
 document.querySelectorAll('button[data-kind]').forEach(b=>b.onclick=async()=>{
  const r=await fetch('/api/event',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({unit:UNIT,kind:b.dataset.kind,note:document.getElementById('note').value})});
+  body:JSON.stringify({unit:UNIT,kind:b.dataset.kind,check:b.dataset.check,fix:b.dataset.fix,note:document.getElementById('note').value})});
  if(r.ok)location.reload();else document.getElementById('err').textContent=(await r.json()).error});
 """
 
@@ -455,7 +628,7 @@ def quality():
     with DB_LOCK, db() as c:
         reps = c.execute("SELECT unit, result, received, report FROM reports ORDER BY id").fetchall()
         last, wrong = latest_reports(c), verify_log(c)
-    odd = unusual(last)
+        odd = odd_units(c)
     first, why, days = {}, {}, {}
     for r in reps:
         first.setdefault(r["unit"], r["result"])
@@ -479,6 +652,18 @@ def quality():
         body += '<h2>What fails</h2><table style="max-width:640px">' + "".join(
             f'<tr><td>{esc(k)}</td><td style="width:60%"><div class="bar" style="width:{v / top * 100:.0f}%"></div></td><td>{v}</td></tr>'
             for k, v in sorted(why.items(), key=lambda t: -t[1])) + "</table>"
+    sds = {}
+    for r in last.values():
+        if r.get("card"):
+            n2 = sds.setdefault((sd_name(r["card"]), r["card"].get("date") or ""), [0, 0, []])
+            n2[0] += 1
+            n2[1] += "card" in r["failed"]
+            n2[2].append((r.get("metrics") or {}).get("write_mbs") or 0)
+    if sds:
+        body += ('<h2>SD cards by batch</h2><div class="scroll"><table style="max-width:760px"><tr><th>Card</th><th>Made</th><th>Units</th>'
+                 '<th>Failed the card test</th><th>Typical write speed</th></tr>' + "".join(
+                     f'<tr><td>{esc(k[0])}</td><td>{esc(k[1])}</td><td>{v[0]}</td><td class="{"bad" if v[1] else ""}">{v[1]}</td>'
+                     f'<td>{statistics.median(v[2]):g} MB/s</td></tr>' for k, v in sorted(sds.items())) + "</table></div>")
     strips = ""
     for m in METRICS:
         vals = [(u, r["metrics"][m]) for u, r in last.items() if isinstance((r.get("metrics") or {}).get(m), (int, float))]
@@ -512,11 +697,70 @@ def pack_page():
     return page("Pack", body, "Pack")
 
 
+def ready_for_card(c):
+    """[(unit, board)] that may be boxed and have no printed card since their last test."""
+    out = []
+    for u in c.execute("SELECT unit FROM units WHERE shipped IS NULL ORDER BY unit").fetchall():
+        e = c.execute("SELECT kind FROM events WHERE unit=? AND kind IN ('tested','printed') ORDER BY id DESC LIMIT 1", (u["unit"],)).fetchone()
+        if e and e["kind"] == "tested" and not blocker(c, u["unit"]):
+            out.append(u["unit"])
+    return out
+
+
+def card_problem():
+    """Why box cards would come out unfinished."""
+    if not shutil.which("qrencode"):
+        return "qrencode is not installed on this machine, so cards would have no QR code (Mac: brew install qrencode, Linux: apt install qrencode)"
+    conf = unit_card.load_conf()
+    miss = [k for k in unit_card.CONF_KEYS if conf[k].startswith("[SET ")]
+    return f"producer/card.conf is missing {', '.join(miss)}" if miss else None
+
+
+def cards_page():
+    with DB_LOCK, db() as c:
+        ready = ready_for_card(c)
+    bad = card_problem()
+    body = '<p class="mut">Box cards for units that passed. A unit that failed, or needs a look first, is not here.</p>'
+    if bad:
+        body += f'<p class="bad">Cards cannot be printed yet: {esc(bad)}.</p>'
+    if not ready:
+        return page("Cards", body + '<div class="empty">No cards to print.</div>', "Cards", refresh=30)
+    q4, q = ",".join(ready[:4]), ",".join(ready[:40])
+    if not bad:
+        body += (f'<p><a href="/cards/print?size=a4&units={q4}"><button>Print the next {len(ready[:4])} on one A4 sheet</button></a> '
+                 f'<a href="/cards/print?size=a4&units={q}"><button>All {len(ready[:40])} on A4</button></a> '
+                 f'<a href="/cards/print?size=a6&units={q}"><button>One per A6 card or label</button></a></p>')
+    body += "<table style='max-width:420px'>" + "".join(
+        f'<tr><td><a href="/unit/{u}">{u}</a></td><td>' + ("" if bad else f'<a href="/cards/print?size=a6&units={u}">this one</a>')
+        + "</td></tr>" for u in ready) + "</table>"
+    return page("Cards", body, "Cards", refresh=30)
+
+
+def print_page(query):
+    """The cards themselves, at their real size. None unless every unit asked for may have one."""
+    want = (query.get("units") or [""])[0].split(",")[:40]
+    a6 = (query.get("size") or [""])[0] == "a6"
+    with DB_LOCK, db() as c:
+        if card_problem() or not want or any(not UNIT_RE.fullmatch(u) or blocker(c, u) for u in want):
+            return None
+        boards = {u: json.loads(c.execute("SELECT report FROM reports WHERE unit=? ORDER BY id DESC LIMIT 1",
+                                          (u,)).fetchone()["report"]).get("board") for u in want}
+    if any(b not in unit_card.BOARDS for b in boards.values()):
+        return None
+    js = ("document.getElementById('p').onclick=()=>print();document.getElementById('ok').onclick=async()=>{for(const u of "
+          + json.dumps(want) + ")await fetch('/api/event',{method:'POST',headers:{'Content-Type':'application/json'},"
+          "body:JSON.stringify({unit:u,kind:'printed'})});location='/cards'};")
+    top = ('<div class="bar" style="padding:12px;background:#fff;font-size:15px"><button id="p">Print</button> two-sided (turn over the long edge), at 100 % (no "fit to page")'
+           f'{"" if a6 else ", then cut along the thin lines"}. Came out fine? <button id="ok">Take off the list</button></div><script>'
+           f'addEventListener("DOMContentLoaded",()=>{{{js}}})</script>')
+    return unit_card.cards_html([(u, boards[u]) for u in want], a6, top).encode()
+
+
 def reports_csv():
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["unit", "received", "result", "failed", "board", "serial", "mac", "node_version", "xkrd",
-                "max_temp", "card", "download", "link", "shipped", *METRICS])
+                "max_temp", "card", "download", "link", "shipped", *METRICS, "sd_card", "sd_made", "sd_cid"])
     with DB_LOCK, db() as c:
         shipped = {r["unit"]: r["shipped"] for r in c.execute("SELECT unit, shipped FROM units")}
         for r in c.execute("SELECT * FROM reports ORDER BY id"):
@@ -528,7 +772,8 @@ def reports_csv():
                         check(rep, "link").get("value"),
                         datetime.datetime.fromtimestamp(shipped[r["unit"]]).isoformat(timespec="seconds")
                         if shipped.get(r["unit"]) else "",
-                        *[(rep.get("metrics") or {}).get(m, "") for m in METRICS]])
+                        *[(rep.get("metrics") or {}).get(m, "") for m in METRICS],
+                        *((sd_name(rep["card"]), rep["card"].get("date"), rep["card"].get("cid")) if rep.get("card") else ("", "", ""))])
     return buf.getvalue().encode()
 
 
@@ -592,6 +837,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, front())
         if path == "/pack":
             return self.send(200, pack_page())
+        if path == "/cards":
+            return self.send(200, cards_page())
+        if path == "/cards/print":
+            b = print_page(parse_qs(urlparse(self.path).query))
+            return self.send(200, b) if b else self.send(409, page("Cards", '<p class="bad">One of these units may not have a card (yet).</p>'))
         if path == "/quality":
             return self.send(200, quality())
         if path == "/reports.csv":
@@ -680,6 +930,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(400, {"error": "no valid unit"})
             keep = {k: d[k] for k in ("phase", "step", "started", "temp", "temp_max", "burn_left", "height",
                                       "network_height", "reported", "failed") if k in d}
+            for k in keep:                              # numbers are numbers, the rest short texts
+                keep[k] = (int(keep[k]) if isinstance(keep[k], (int, float)) and abs(keep[k]) < 1e12 else
+                           None if k not in ("phase", "step", "failed") else str(keep[k])[:200])
             with DB_LOCK, db() as c:
                 gone = is_shipped(c, unit)
                 if not gone:
@@ -694,6 +947,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(400, {"error": "no valid unit"})
             if d.get("result") not in ("pass", "fail") or not isinstance(d.get("checks"), list):
                 return self.json(400, {"error": "result must be pass or fail, with checks"})
+            d = clean_report(d)
             text = json.dumps(d, sort_keys=True)
             digest = hashlib.sha256(text.encode()).hexdigest()
             with DB_LOCK, db() as c:
@@ -704,7 +958,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not c.execute("SELECT 1 FROM reports WHERE digest=?", (digest,)).fetchone():
                     c.execute("INSERT INTO reports(unit, received, ip, result, report, digest) VALUES(?,?,?,?,?,?)",
                               (unit, int(time.time()), ip, d["result"], text, digest))
-                    log_event(c, unit, "tested", result=d["result"], failed=d.get("failed") or [], digest=digest)
+                    log_event(c, unit, "tested", result=d["result"], failed=d["failed"], digest=digest)
             self.log_message("report %s %s", unit, d["result"])
             return self.json(200, {"ok": True})
         if path == "/api/ship":
@@ -719,6 +973,15 @@ class Handler(BaseHTTPRequestHandler):
             unit, kind, note = str(d.get("unit")), d.get("kind"), str(d.get("note") or "").strip()[:1000]
             with DB_LOCK, db() as c:
                 u = c.execute("SELECT * FROM units WHERE unit=?", (unit,)).fetchone()
+                if kind == "repair" and u and not u["shipped"]:
+                    check_, fix = d.get("check"), d.get("fix")
+                    if not isinstance(check_, str) or fix not in FIXES.get(check_, []):
+                        return self.json(400, {"error": "unknown repair"})
+                    log_event(c, unit, "repair", check=check_, fix=fix, note=f"{check_}: {fix}")
+                    return self.json(200, {"ok": True})
+                if kind == "printed" and u:
+                    log_event(c, unit, "printed", note="box card")
+                    return self.json(200, {"ok": True})
                 if not u or kind not in EVENTS:
                     return self.json(400, {"error": "unknown unit or event"})
                 if bool(u["shipped"]) != (kind == "reopened"):
@@ -747,25 +1010,12 @@ def ship(scan):
     unit = "XKR-" + m.group(1).upper()
     with DB_LOCK, db() as c:
         u = c.execute("SELECT * FROM units WHERE unit=?", (unit,)).fetchone()
-        last = c.execute("SELECT result, received FROM reports WHERE unit=? ORDER BY id DESC LIMIT 1", (unit,)).fetchone()
-        if not u or not last:
-            return {"ok": False, "unit": unit, "message": f"{unit} has no test report: test it first"}
-        if last["result"] != "pass":
-            return {"ok": False, "unit": unit, "message": f"{unit} FAILED its last test: do not ship"}
-        prog = json.loads(u["progress"] or "{}")
-        if prog.get("phase") == "running" and (prog.get("started") or 0) > last["received"]:
-            return {"ok": False, "unit": unit, "message": f"{unit} is being tested again: wait for the result"}
-        if u["shipped"]:
+        if u and u["shipped"]:
             when = datetime.datetime.fromtimestamp(u["shipped"]).strftime("%Y-%m-%d %H:%M")
             return {"ok": True, "unit": unit, "message": f"{unit} passed; already marked shipped {when}"}
-        e = c.execute("SELECT kind FROM events WHERE unit=? AND kind IN ('tested','reopened') ORDER BY id DESC LIMIT 1",
-                      (unit,)).fetchone()
-        if e and e["kind"] == "reopened":
-            return {"ok": False, "unit": unit, "message": f"{unit} was taken back: test it again first"}
-        odd = [] if approved(c, unit) else unusual(latest_reports(c)).get(unit, [])
-        if odd:
-            return {"ok": False, "unit": unit, "message": f"{unit} passed but stands out: {'; '.join(odd)}. "
-                                                          "Look at it, then approve it on its page."}
+        why = blocker(c, unit)
+        if why:
+            return {"ok": False, "unit": unit, "message": why}
         c.execute("UPDATE units SET shipped=? WHERE unit=?", (int(time.time()), unit))
         log_event(c, unit, "shipped")
     return {"ok": True, "unit": unit, "message": f"{unit} passed its test; marked shipped"}
@@ -795,6 +1045,10 @@ def main():
                     default=Path(__file__).resolve().parent.parent / "production" / "station-backup",
                     help="where checked copies go: another disk or a synced folder")
     ap.add_argument("--backup-every", type=int, default=60, help=argparse.SUPPRESS)
+    ap.add_argument("--shelf-days", type=int, default=30,
+                    help="a unit tested longer ago than this is stopped if newer software is out")
+    ap.add_argument("--updates-url", help=argparse.SUPPRESS,
+                    default="https://github.com/kryptokrona/xkr-node-os/releases/download/stable/manifest.json")
     ap.add_argument("--verify", action="store_true", help="check that no record was changed, then exit")
     ap.add_argument("--port", type=int, default=8100)
     ap.add_argument("--bind", default="0.0.0.0")
@@ -810,6 +1064,7 @@ def main():
     if not A.snapshot:
         ap.error("--snapshot is needed")
     threading.Thread(target=backup_loop, daemon=True).start()
+    threading.Thread(target=updates_loop, daemon=True).start()
     snap = snapshot_info()
     if not snap:
         print(f"warning: no snapshot.json in {A.snapshot}; nodes cannot download the chain", file=sys.stderr)

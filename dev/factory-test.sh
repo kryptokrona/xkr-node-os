@@ -58,6 +58,8 @@ run() {   # run [env...]: a fresh node; FACTORY_TEST from $CONFTXT
   echo "${TEMP:-55000}" > "$s/class/thermal/thermal_zone0/temp"
   printf 'Xunlong Orange Pi Zero3\0' > "$s/firmware/devicetree/base/model"; printf '33806c08d4c4\0' > "$s/firmware/devicetree/base/serial-number"
   echo 1512000 > "$s/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"; echo 1512000 > "$s/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
+  mkdir -p "$s/block/mmcblk0/device"; echo SD > "$s/block/mmcblk0/device/type"; echo 0x000003 > "$s/block/mmcblk0/device/manfid"
+  echo 035344534e36344780a1b2c3d4017a00 > "$s/block/mmcblk0/device/cid"; echo 124735488 > "$s/block/mmcblk0/size"
   echo '{"unit": "XKR-T3ST42"}' > "$T/n/state/unit.json"; : > "$T/n/state/.firstboot-done"; echo '{}' > "$T/n/state/settings.json"
   echo BOARD=zero3 > "$T/n/conf/board.env"; echo 2026.12.04 > "$T/n/conf/node-version"; : > "$T/n/conf/xkrd.env"
   : > "$T/n/data/chain.redb"; mkdir "$T/n/data/p2p"; : > "$T/n/data/p2p/peers"
@@ -84,6 +86,7 @@ check "a good unit passes"                        "$r" '"result": "pass"'
 check "  the report names the unit"               "$r" '"unit": "XKR-T3ST42"'
 check "  and its serial and MAC"                  "$r" '"mac": "02:00:00:aa:bb:cc"'
 check "  the numbers for comparing units"         "$(tr -d '\n ' <<<"$r")" '"temp_max":55'
+check "  which SD card it has"                   "$(tr -d '\n ' <<<"$r")" '"cid":"035344534e36344780a1b2c3d4017a00","manfid":"0x000003"'
 check "  every check ran"                         "$(grep -o '"name": "[^"]*"' <<<"$r" | tr '\n' ' ')" '"power" "name": "link" "name": "download" "name": "card" "name": "memory" "name": "sync" "name": "burn"'
 check "  the station got it"                      "$(cat "$T"/reports/*.json 2>/dev/null)" '"result": "pass"'
 check "  the card has a copy"                     "$(cat "$T/n/xkrconf/factory-report.json" 2>/dev/null)" '"result": "pass"'

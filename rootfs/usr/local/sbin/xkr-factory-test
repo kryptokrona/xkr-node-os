@@ -115,6 +115,8 @@ MODEL=$(readf "$SYS/firmware/devicetree/base/model")
 BOARD=$(sed -n 's/^BOARD=//p' "$CONF/board.env" 2>/dev/null | head -1)
 MEM_TOTAL=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
 state "unit=$UNIT"
+# the SD card says who made it, when, and its own serial number
+SD=""; for d in "$SYS"/block/mmcblk*; do [[ "$(readf "$d/device/type")" == SD ]] && { SD=$d; break; }; done
 
 # ---- 1. power
 step power
@@ -247,7 +249,7 @@ R_UNIT=$UNIT R_RESULT=$RESULT R_BOARD=$BOARD R_MODEL=$MODEL R_SERIAL=$SERIAL R_M
 R_STARTED=$(jget started < "$STATEF") R_XKRD=$XKRD_VERSION R_NODE=$(cat "$CONF/node-version" 2>/dev/null) \
 R_IMAGE=$(cat "$CONF/image-version" 2>/dev/null) \
 R_METRICS="temp_idle=$T_IDLE temp_max=$T_MAX clock_min_mhz=$(( ${F_MIN:-0} / 1000 )) write_mbs=${W:-} read_mbs=${R:-} download_mbs=${mbs:-} link_mbps=${speed:-} sync_s=$SYNC_S" \
-python3 -I - "$RES" "$REPORT" <<'PY'
+R_SD=$SD python3 -I - "$RES" "$REPORT" <<'PY'
 import json, os, sys, time
 e = lambda k: os.environ.get("R_" + k, "").strip()
 num = lambda k: int(e(k)) if e(k).isdigit() else 0
@@ -261,6 +263,12 @@ r = {"unit": e("UNIT"), "result": e("RESULT"), "failed": [c["name"] for c in che
      "image_version": e("IMAGE"), "xkrd": e("XKRD"), "checks": checks,
      # the same as numbers, for the station's comparison between units
      "metrics": {k: int(v) for k, v in (m.split("=", 1) for m in e("METRICS").split()) if v.isdigit() and int(v) > 0}}
+if e("SD"):
+    def sd(f):
+        try: return open(os.path.join(e("SD"), f)).read().strip()
+        except OSError: return ""
+    r["card"] = {k: sd("device/" + k) for k in ("cid", "manfid", "name", "serial", "date")}
+    r["card"]["gb"] = round(int(sd("size") or 0) * 512 / 1e9)
 json.dump(r, open(sys.argv[2], "w"), indent=1)
 PY
 chmod 644 "$REPORT"

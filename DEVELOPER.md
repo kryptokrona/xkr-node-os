@@ -203,11 +203,11 @@ Do steps 1–3 on a Linux ARM64 machine. A Pi 5 with a USB SSD is ideal: it buil
    python3 producer/make_cards.py --image out/xkr-node-zero3-2026.11.27.img --board zero3
    ```
    - Only removable disks between 28 and 140 GB are accepted, and you retype the disk name before anything is written.
-   - After writing, the script puts a unit id on the card's XKRCONF partition. It saves an A6 paper card for the box to `production/cards/<unit>.svg` and logs the unit in `production/units.csv`. There is no label on the case: the CE mark and WEEE bin are moulded into its underside, and the card carries everything else.
-   - The box card has the unit id, four setup steps, the QR and address of that unit's panel, the browser warning, the password reset, power and care, the CE and WEEE marks (official artwork in `producer/assets/`), the maker's name and address, the radio bands and power, and links to the declaration of conformity and the GPL source.
+   - After writing, the script puts a unit id on the card's XKRCONF partition. It saves an A6 paper card for the box to `production/cards/<unit>.html` and logs the unit in `production/units.csv`. There is no label on the case: the CE mark and WEEE bin are moulded into its underside, and the card carries everything else.
+   - The box card is two-sided and looks like the panel. Front: a thank-you, the QR code and address of that unit's panel, and four setup steps. Back: the browser warning, the password reset, power and care, the CE and WEEE marks (official artwork in `producer/assets/`), the maker's name and address, the radio bands and power, and links to the declaration of conformity and the GPL source.
    - Before the first batch, copy `producer/card.conf.example` to `producer/card.conf` and fill it in. Anything missing prints on the card as `[SET KEY IN card.conf]`.
    - `python3 producer/unit_card.py --sample --board zero3` writes a preview without touching an SD card.
-   - Print at 100 % (no "fit to page") on A6, or on A4 and cut along the thin frame.
+   - Print it from the browser at 100 % (no "fit to page") on A6, two-sided, turned over the long edge. The test station can also print four to an A4 sheet.
    - `--verify` reads the card back to catch fake-capacity cards.
    - `brew install qrencode` (or `apt install qrencode`) is needed for the QR code on the box card. The image installs qrencode for the panel's invite QR.
 
@@ -217,7 +217,7 @@ Use high-endurance A2 cards (Samsung PRO Endurance, SanDisk High Endurance).
 Actions > **Image** > Run workflow builds the Nano's image without the chain on a native ARM64 runner, boots it in QEMU and keeps it as a build artifact for 7 days. With *publish* ticked it also becomes the release `image-<version>`, after the same approval as an update.
 
 - The base image is pinned in `boards/zero3.env` (`BASE_IMAGE`, `BASE_SHA256`). Armbian removes old community builds, so when the download fails, pin a newer one and test it on hardware.
-- `build/boot-test.sh` boots a copy of the image with a generic Ubuntu kernel. It checks the partitions growing, first boot, the services, the firewall, that SSH and mining are off and no account has a password, then sets a password in the panel, changes a setting and shuts down from the panel.
+- `build/boot-test.sh` boots a copy of the image with a generic Ubuntu kernel. It checks the partitions growing, first boot, the services, the firewall, that SSH and mining are off and no account has a password, that the system's files belong to root and no console logs in by itself. Then it sets a password in the panel, changes settings and shuts down from the panel.
 - It does **not** test the board's own bootloader, kernel, device tree or LEDs: QEMU has no Orange Pi. Boot every new base image on a real board before shipping it.
 
 ### Chain bootstrap
@@ -265,6 +265,10 @@ python3 producer/make_cards.py --image out/xkr-node-zero3-….img --board zero3 
 - **Units page** (`/`): every unit as testing, passed, failed, silent (no word for 10 minutes) or shipped. It shows the step and temperature while testing, what failed, the hottest temperature, card and download speeds, and what is downloading now. `/unit/XKR-…` has every report, check by check.
 - **Packing** (`/pack`): scan the QR code on the box card (a USB scanner types it in). Big green SHIP marks the unit shipped; red STOP for a failed, untested or retesting unit.
 - **Quality page** (`/quality`): how many pass the first time, what fails, and every unit's temperatures and speeds side by side. A unit far from the others of its board (median and spread, from 9 units on) is marked unusual even if it passed. The packing page stops it until someone has looked and approved it, with a reason, on its page.
+- **Parts and mix-ups:** each test also records the SD card's own serial number, maker and date. A unit whose board or card has since been tested as another unit is stopped; a card that moved to another board between two tests must be looked at. A card moved after the last test goes unnoticed: a unit that passed no longer talks to the station. `/quality` shows the SD cards by batch.
+- **Old stock:** every 6 hours the station reads the published update manifest. A unit tested more than 30 days ago (`--shelf-days`) with older software is stopped at packing: test it again with a fresh image, or approve it.
+- **Repair help:** a failed unit's page suggests fixes for each failed check. Press the one you tried; the next test shows whether it helped, and the fixes that usually work are shown with their score.
+- **Box cards** (`/cards`): a card can only be printed after the unit passed, by the same rules as packing. Print on A6 card stock, or four to an A4 sheet and cut. Needs `qrencode` and a complete `producer/card.conf`. With `--factory-test`, `make_cards.py` doesn't open the card for printing.
 - **Records:** every report and event (tested, approved, shipped, taken back, notes) goes into a log that can be added to but not edited. Each line holds the hash of the one before, so a change made behind the database's back shows on `/quality` and with `station.py --verify`. Someone who rewrites the whole chain could still hide it, so older backups are the proof.
 - **Backups:** the live database is in `~/.xkr-station` (keep it out of synced folders). Within a minute of a change a checked copy goes to `production/station-backup/` (`--backup` for another place): one per day, the last 60 days plus the first of every month. To restore, stop the station and copy one to `~/.xkr-station/station.db`.
 - **Only until it ships:** the station refuses and does not store anything from a shipped unit. A unit that comes back is taken back for testing on its page and must pass again. `/reports.csv` has every test with serial, MAC and numbers.
@@ -297,7 +301,7 @@ Licence: the components and theme come from the xkr repo, which is GPL-3.0, so t
 
 ## Not tested yet (needs real hardware or Linux)
 - The chain bootstrap and the factory test as systemd services on a real card (run as root, XKRCONF mounted, a real 20 GB chain from the station, several nodes at once). The scripts and the station pass their tests on the Pi and in CI with stand-ins, and the real factory test has reported to the real station.
-- `build-image.sh` and `chroot-setup.sh` haven't run yet: the dev Mac has no loop devices or qemu. Run them first on the ARM64 build machine.
+- The Nano's image is built and booted in QEMU only: its bootloader, kernel, device tree, Wi-Fi and LEDs need a real board. The Pi 5 image hasn't been built yet.
 - Zero 3 SPI: the `spidev1_0` Armbian overlay name, and that `/dev/spidev1.0` appears.
 - Pi 5 LEDs: Adafruit's NeoPixel driver on the RP1 PIO (GPIO10, header pin 19, the same wire as before). It needs `/dev/pio0`, which comes with current Pi 5 firmware and kernel. The driver is 1.0.0rc2, a release candidate. A 3.3 V data line into 5 V WS2812B usually works; a 74AHCT125 level shifter makes it certain.
 - xkrd's `--private` invite log lines are parsed from `--log-json` output (`fields.invite`). Check against a real run, since there is no RPC for the invite yet.

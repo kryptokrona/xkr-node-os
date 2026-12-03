@@ -217,7 +217,7 @@ def main():
             done()
             print(f"[{n}] {unit}  ({secs / 60:.1f} min)  box card {card}"
                   + ("  [factory test]" if a.factory_test else ""))
-            if MAC:
+            if MAC and not a.factory_test:      # else the station prints it once the unit has passed
                 subprocess.run(["open", str(card)])
         except Exception as e:  # noqa: BLE001
             print(f"[{n}] written, but the unit id failed: {e}. Run unit_card.py on its XKRCONF drive.")
