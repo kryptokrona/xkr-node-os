@@ -72,8 +72,8 @@ export type NodeInfo = {
 	hugin?: { clients?: number; messages?: number; nodes?: number } | null;
 	/** the built-in p2pool, null while it is off */
 	p2pool?: { state?: string; stratum_miners?: number; miners?: number; shares_found?: number; blocks_found?: number } | null;
-	/** with `error`: packing the database after a long sync (part 1 of 2, then 2), or checking it after an unclean stop */
-	work?: { kind: 'packing' | 'checking'; part?: number | null; percent?: number | null; seconds: number | null } | null;
+	/** with `error`: what the node is busy with; `part` of 3 while packing, `percent` while checking */
+	work?: { kind: 'restarting' | 'starting' | 'checking' | 'packing' | 'running' | null; part: number | null; percent: number | null; seconds: number | null };
 	/** seconds since xkrd started */
 	uptime?: number;
 	/** bytes of the chain database */

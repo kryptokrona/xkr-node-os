@@ -62,3 +62,12 @@ export const percent = (p: number | null | undefined, digits = 1) =>
 	p == null ? '–' : `${(Math.floor(Math.min(1, p) * 100 * 10 ** digits) / 10 ** digits).toFixed(digits)} %`;
 
 export const local = (host: string | undefined) => (!host ? 'xkr-node.local' : /\.local$/.test(host) ? host : `${host}.local`);
+
+/** What the node is doing while it gives no figures, in a few words. */
+export function workTitle(w: { kind: string | null; percent: number | null } | undefined) {
+	if (w?.kind === 'restarting') return 'Restarting';
+	if (w?.kind === 'checking') return `Checking the database${w.percent != null ? `: ${w.percent} %` : ''}`;
+	if (w?.kind === 'packing') return 'Packing the database';
+	if (w?.kind === 'running') return 'Not answering';
+	return 'Starting';
+}

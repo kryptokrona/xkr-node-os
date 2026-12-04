@@ -19,7 +19,7 @@
 	import ColumnChart from '$lib/components/charts/ColumnChart.svelte';
 	import { api, type History } from '$lib/api.js';
 	import { live } from '$lib/live.svelte.js';
-	import { int, bytes, duration, roughly, ago, percent, local, hashrate, minerState } from '$lib/format.js';
+	import { int, bytes, duration, roughly, ago, percent, local, hashrate, minerState, workTitle } from '$lib/format.js';
 
 	const s = $derived(live.status);
 	const n = $derived(s?.node);
@@ -36,7 +36,7 @@
 			if (boot.state === 'downloading' && boot.total) {
 				const left = boot.speed ? (boot.total - (boot.bytes ?? 0)) / boot.speed : null;
 				return {
-					title: 'Downloading the blockchain',
+					title: `Downloading the blockchain: ${percent((boot.bytes ?? 0) / boot.total, 0)}`,
 					text: `${bytes(boot.bytes ?? 0)} of ${bytes(boot.total)} from ${boot.source}${left != null ? `, about ${duration(left)} left` : ''}. Much faster than syncing it block by block.`
 				};
 			}
@@ -46,20 +46,24 @@
 		}
 		if (n.state?.mismatch)
 			return { title: 'The blockchain data needs attention', text: 'It does not match what the node expects. Restart the node; if this stays, look at the Log.' };
-		if (n.work) {
-			const w = n.work, so = w.seconds != null && w.seconds >= 90 ? `, ${roughly(w.seconds)} so far` : '';
-			if (w.kind === 'checking')
-				return { title: 'Checking the blockchain', text: `The node did not stop cleanly last time, so it checks its data first${w.percent != null ? `: ${w.percent} % read` : ''}${so}. Leave it on.` };
-			const part = w.part === 2 ? 'Step 2 of 2, making the file smaller' : w.part === 1 ? 'Step 1 of 2, tidying the indexes' : 'Saving space on the card';
-			return { title: 'Packing the blockchain', text: `${part}${so}. This happens once, after the first sync. Leave the node on; wallets can use it again afterwards.` };
+		if (n.error) {
+			const w = n.work, t = w?.seconds ?? 0, so = t >= 90 ? ` It has taken ${roughly(t)} so far.` : '';
+			const left = w?.percent && w.percent >= 5 && w.percent < 99 && t >= 30 ? ` About ${roughly((t / w.percent) * (120 - w.percent))} left.` : '';
+			const step = ['', 'Step 1 of 3: reading all of it.', 'Step 2 of 3: tidying the indexes.', 'Step 3 of 3: making the file smaller.'][w?.part ?? 0];
+			const text =
+				w?.kind === 'restarting' ? 'The node is closing its database. This can take up to two minutes.'
+				: w?.kind === 'checking' ? `The node did not stop cleanly last time, so it checks its data first.${w.percent === 99 ? ' Almost done.' : left} Leave it on.`
+				: w?.kind === 'packing' ? `${step}${so} This happens once, after the first sync, and saves space. Leave the node on; wallets can use it again afterwards.`.trim()
+				: w?.kind === 'running' ? 'The node is running but busy. If this lasts, it restarts by itself.'
+				: 'The node is opening its database. This takes up to a minute.';
+			return { title: workTitle(w), text };
 		}
-		if (n.error) return { title: 'Your node is starting', text: 'This takes up to a minute, also after an update or a crash.' };
 		if (n.synced && !n.peers?.total) return { title: 'Up to date, looking for other nodes', text: 'It has no connections right now. Check the network cable or Wi-Fi.' };
 		if (n.synced) return { title: 'Your node is running', text: `Up to date with the Kryptokrona network. The last block arrived ${ago(n.top_block_timestamp, live.now)}.` };
 		const left = Math.max(0, (n.network_height ?? 0) - (n.height ?? 0));
 		const todo = `${int(left)} blocks to go`;
 		return {
-			title: 'Catching up with the network',
+			title: `Syncing the blockchain: ${percent(n.sync_progress ?? 0)}`,
 			text:
 				!n.download?.active ? `${todo}. Waiting for other nodes to send them.`
 				: n.sync_left != null ? `${todo}, about ${roughly(n.sync_left)} left.`
@@ -227,7 +231,6 @@
 		{#if n && !n.error && !n.synced && !(boot && boot.state !== 'failed')}
 			<div class="flex flex-col gap-1.5">
 				<Progress value={(n.sync_progress ?? 0) * 100} max={100} class="h-1.5" />
-				<span class="text-muted-foreground font-mono text-xs">{percent(n.sync_progress, 1)}</span>
 			</div>
 		{/if}
 		{#if n && !n.error}

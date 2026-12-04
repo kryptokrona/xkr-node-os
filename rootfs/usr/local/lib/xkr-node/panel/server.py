@@ -251,47 +251,66 @@ def rpc_status():
     return s
 
 
-_work = {"t": 0.0, "v": None}
+# What xkrd is busy with while it gives no figures, followed in its own log. Only the lines that matter:
+# it writes hundreds a minute while it packs.
+WORK_LINES = 'starting xkrd|xkrd running|shutdown step|"step":"Storage"|initial sync complete|database maintenance(:| done| failed)'
+_work = {"polled": 0.0, "kind": None, "since": None, "part": None, "percent": None}
+_work_lock = threading.Lock()
+
+
+def _work_event(f, t):
+    """One log line. The kind changes: restarting, starting, checking, packing, or running."""
+    msg, status = str(f.get("message", "")), str(f.get("status", ""))
+
+    def now_is(kind, part=None, percent=None):
+        if _work["kind"] != kind:
+            _work.update(kind=kind, since=t)
+        _work.update(part=part, percent=percent)
+
+    if msg == "shutdown step":
+        now_is("restarting")
+    elif msg == "starting xkrd" or f.get("outcome"):  # the outcome: the database is open
+        now_is("starting")
+    elif msg == "xkrd running" or msg.startswith(("database maintenance done", "database maintenance failed")):
+        now_is("running")
+    elif msg.startswith("initial sync complete"):
+        now_is("packing", 1)  # reads all of it first
+    elif msg.startswith("database maintenance: compacting"):
+        now_is("packing", 3)
+    elif msg.startswith("database maintenance: ") or status.startswith("finishing an interrupted repack"):
+        now_is("packing", 2)
+    elif status.startswith("checking the database"):
+        pct = re.search(r"~(\d+) % read", status)  # past 100 % it only says how much it has read
+        now_is("checking", percent=min(99, int(pct[1])) if pct else 99 if " read" in status else None)
 
 
 def node_work(packing):
-    """What xkrd is busy with while it gives no figures, from its own log: packing the database after a
-    long sync, or checking it after an unclean stop. None: it is just starting."""
-    if time.time() - _work["t"] < 8:
-        return _work["v"]
-    try:
-        lines = subprocess.run(JOURNAL, capture_output=True, text=True, timeout=10).stdout.splitlines()
-    except (OSError, subprocess.TimeoutExpired):
-        lines = []
-    work = since = None
-    for line in lines:
-        if "database" not in line and "Storage" not in line and "repack" not in line and "starting xkrd" not in line:
-            continue
-        try:
-            ev = json.loads(line)
-            f = ev.get("fields", ev)
-            msg, status = str(f.get("message", "")), str(f.get("status", ""))
-            t = calendar.timegm(time.strptime(ev["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
-        except (ValueError, KeyError, TypeError, AttributeError):
-            continue
-        if msg.startswith("starting xkrd") or msg.startswith("database maintenance done") or msg.startswith("database maintenance failed") or (f.get("step") == "Storage" and f.get("outcome")):
-            work = since = None
-        elif msg.startswith("database maintenance: "):
-            since = since or t
-            work = {"kind": "packing", "part": 2 if "compacting" in msg else 1}
-        elif status.startswith("finishing an interrupted repack"):
-            since = since if work and work["kind"] == "packing" else t
-            work = {"kind": "packing", "part": 1}
-        elif status.startswith("checking the database"):
-            since = since or t
-            pct = re.search(r"~(\d+) % read", status)
-            work = {"kind": "checking", "percent": int(pct[1]) if pct else None}
-    if packing and not (work and work["kind"] == "packing"):
-        work = {"kind": "packing", "part": None}
-    if work:
-        work["seconds"] = max(0, int(time.time() - since)) if since else None
-    _work.update(t=time.time(), v=work)
-    return work
+    with _work_lock:
+        if time.time() - _work["polled"] >= 4:
+            since = _work["polled"] - 5 if _work["polled"] else time.time() - 3 * 3600
+            _work["polled"] = time.time()
+            try:
+                out = subprocess.run(JOURNAL + [f"--since=@{int(since)}", "--case-sensitive=yes", "--grep", WORK_LINES],
+                                     capture_output=True, text=True, timeout=20).stdout
+            except (OSError, subprocess.TimeoutExpired):
+                out = ""
+            for line in out.splitlines():
+                try:
+                    ev = json.loads(line)
+                    _work_event(ev.get("fields", ev), calendar.timegm(time.strptime(ev["timestamp"][:19], "%Y-%m-%dT%H:%M:%S")))
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+        w = {k: _work[k] for k in ("kind", "part", "percent")}
+        since = _work["since"]
+        if packing and w["kind"] != "packing":
+            w, since = {"kind": "packing", "part": None, "percent": None}, None
+        if since is not None:
+            since = max(0, int(time.time() - since))
+            try:  # the clock may have jumped (no clock battery)
+                since = min(since, int(float(UPTIME.read_text().split()[0])))
+            except (OSError, ValueError):
+                pass
+        return {**w, "seconds": since}
 
 
 # The Node page's graphs: one sample a minute, the last 24 hours, in memory only (no SD-card
