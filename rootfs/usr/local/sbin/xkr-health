@@ -3,7 +3,9 @@
 # A crash is handled by systemd itself (Restart=always in xkrd.service); this catches a hang.
 #
 # xkrd counts as hung after 3 checks in a row (about 6 minutes) where /status gives no answer
-# within 20 s. It is left alone while it starts (first 5 minutes) and while an update runs.
+# within 20 s. It is left alone while an update runs and while it starts: for 5 minutes, and for up to
+# 3 hours if it has not answered since. After a power cut it reads the whole database first, and a
+# restart would begin that again.
 # After a long sync xkrd repacks its database: /status then says so with an error 500, for as long as
 # it takes. That is an answer too.
 set -uo pipefail
@@ -11,6 +13,7 @@ RPC=${XKR_RPC:-http://127.0.0.1:11898}
 FAILS=${XKR_HEALTH_FAILS:-/run/xkr-health.fails}
 LOCK=${XKR_UPDATE_LOCK:-/run/xkr-update.lock}
 UPTIME=${XKR_UPTIME_FILE:-/proc/uptime}
+ANSWERED=${XKR_HEALTH_ANSWERED:-/run/xkr-health.answered}       # the start (its time) that has answered
 LIMIT=3
 log() { echo "xkr-health: $*"; }
 
@@ -24,8 +27,10 @@ now=$(awk '{printf "%d", $1 * 1000000}' "$UPTIME")
 answer=$(curl -s --max-time 20 -w ' http=%{http_code}' "$RPC/status")
 if [[ "$answer" == *' http=200' || "$answer" == *'maintenance in progress'* ]]; then
   rm -f "$FAILS"
+  echo "$since" > "$ANSWERED"
   exit 0
 fi
+[[ "$(cat "$ANSWERED" 2>/dev/null)" == "$since" ]] || (( now - since > 10800000000 )) || { rm -f "$FAILS"; exit 0; }
 
 n=$(( $(cat "$FAILS" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FAILS"

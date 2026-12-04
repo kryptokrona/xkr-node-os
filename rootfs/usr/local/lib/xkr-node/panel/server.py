@@ -24,6 +24,7 @@ Environment (production values in xkr-panel.service; dev/run-dev.sh overrides th
 """
 
 import bisect
+import calendar
 import collections
 import hashlib
 import hmac
@@ -248,6 +249,49 @@ def rpc_status():
     except (OSError, KeyError, TypeError, ValueError):
         pass
     return s
+
+
+_work = {"t": 0.0, "v": None}
+
+
+def node_work(packing):
+    """What xkrd is busy with while it gives no figures, from its own log: packing the database after a
+    long sync, or checking it after an unclean stop. None: it is just starting."""
+    if time.time() - _work["t"] < 8:
+        return _work["v"]
+    try:
+        lines = subprocess.run(JOURNAL, capture_output=True, text=True, timeout=10).stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        lines = []
+    work = since = None
+    for line in lines:
+        if "database" not in line and "Storage" not in line and "repack" not in line and "starting xkrd" not in line:
+            continue
+        try:
+            ev = json.loads(line)
+            f = ev.get("fields", ev)
+            msg, status = str(f.get("message", "")), str(f.get("status", ""))
+            t = calendar.timegm(time.strptime(ev["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if msg.startswith("starting xkrd") or msg.startswith("database maintenance done") or msg.startswith("database maintenance failed") or (f.get("step") == "Storage" and f.get("outcome")):
+            work = since = None
+        elif msg.startswith("database maintenance: "):
+            since = since or t
+            work = {"kind": "packing", "part": 2 if "compacting" in msg else 1}
+        elif status.startswith("finishing an interrupted repack"):
+            since = since if work and work["kind"] == "packing" else t
+            work = {"kind": "packing", "part": 1}
+        elif status.startswith("checking the database"):
+            since = since or t
+            pct = re.search(r"~(\d+) % read", status)
+            work = {"kind": "checking", "percent": int(pct[1]) if pct else None}
+    if packing and not (work and work["kind"] == "packing"):
+        work = {"kind": "packing", "part": None}
+    if work:
+        work["seconds"] = max(0, int(time.time() - since)) if since else None
+    _work.update(t=time.time(), v=work)
+    return work
 
 
 # The Node page's graphs: one sample a minute, the last 24 hours, in memory only (no SD-card
@@ -584,6 +628,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             s, node = settings(), rpc_status()
             if not node.get("error"):
                 node["sync_left"] = sync_left(node)
+            else:
+                node["work"] = node_work(node.pop("maintenance", False))
             return self._send(200, {"node": node, "system": system_info(), "settings": s,
                                     "miner": miner_info(s, node), "bootstrap": bootstrap_info(), **unit_info()})
         if path == "/api/history":

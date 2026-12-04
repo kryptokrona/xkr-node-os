@@ -233,6 +233,10 @@ update_check() {
   cat "$USTATE"
 }
 
+# After a long sync xkrd repacks its database, which a restart would interrupt.
+packing() { curl -s --max-time 5 http://127.0.0.1:11898/status 2>/dev/null | grep -q 'maintenance in progress'; }
+not_while_packing() { ! packing || die "the node is packing the blockchain, try again when it is done"; }
+
 wait_healthy() {  # the new xkrd must answer /status within 5 minutes
   for _ in $(seq 60); do
     sleep 5
@@ -515,19 +519,19 @@ factory_reset_offline() {   # from xkr-firstboot (RESET file), before any servic
 
 cmd="${1:-}"; shift || true
 case "$cmd" in
-  apply-settings) apply_settings ;;
+  apply-settings) not_while_packing; apply_settings ;;
   apply-mining)   apply_mining ;;
-  restart-node)   systemctl restart xkrd; echo "restarted" ;;
+  restart-node)   not_while_packing; systemctl restart xkrd; echo "restarted" ;;
   reboot)         systemctl --no-block reboot; echo "rebooting" ;;
   poweroff)       systemctl --no-block poweroff; echo "shutting down" ;;
-  renew-invite)   renew_invite ;;
+  renew-invite)   not_while_packing; renew_invite ;;
   ssh-enable)     ssh_enable "${1:-}" ;;
   ssh-disable)    ssh_disable ;;
   update-check)   update_check ;;
-  update-apply)   update_apply ;;
-  node-update-apply) node_update_start ;;
+  update-apply)   not_while_packing; update_apply ;;
+  node-update-apply) not_while_packing; node_update_start ;;
   node-update-run)   node_update_run ;;
-  auto-update)    auto_update_all ;;
+  auto-update)    if packing; then echo "the node is packing the blockchain, not updating now"; else auto_update_all; fi ;;
   factory-reset)  factory_reset ;;
   factory-reset-offline) factory_reset_offline ;;
   *) die "usage: xkr-admin apply-settings|restart-node|reboot|poweroff|renew-invite|ssh-enable KEY|ssh-disable|update-check|update-apply|node-update-apply|auto-update|factory-reset" ;;

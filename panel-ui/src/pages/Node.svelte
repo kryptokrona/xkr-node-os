@@ -46,8 +46,13 @@
 		}
 		if (n.state?.mismatch)
 			return { title: 'The blockchain data needs attention', text: 'It does not match what the node expects. Restart the node; if this stays, look at the Log.' };
-		if (n.maintenance)
-			return { title: 'Packing the blockchain', text: 'The blockchain is here, and your node is packing it to save space. This happens once, after the first sync. Leave the node on; wallets can use it again afterwards.' };
+		if (n.work) {
+			const w = n.work, so = w.seconds != null && w.seconds >= 90 ? `, ${roughly(w.seconds)} so far` : '';
+			if (w.kind === 'checking')
+				return { title: 'Checking the blockchain', text: `The node did not stop cleanly last time, so it checks its data first${w.percent != null ? `: ${w.percent} % read` : ''}${so}. Leave it on.` };
+			const part = w.part === 2 ? 'Step 2 of 2, making the file smaller' : w.part === 1 ? 'Step 1 of 2, tidying the indexes' : 'Saving space on the card';
+			return { title: 'Packing the blockchain', text: `${part}${so}. This happens once, after the first sync. Leave the node on; wallets can use it again afterwards.` };
+		}
 		if (n.error) return { title: 'Your node is starting', text: 'This takes up to a minute, also after an update or a crash.' };
 		if (n.synced && !n.peers?.total) return { title: 'Up to date, looking for other nodes', text: 'It has no connections right now. Check the network cable or Wi-Fi.' };
 		if (n.synced) return { title: 'Your node is running', text: `Up to date with the Kryptokrona network. The last block arrived ${ago(n.top_block_timestamp, live.now)}.` };
@@ -218,6 +223,7 @@
 		{:else if boot?.state === 'failed'}
 			<p class="text-warning text-xs">Fetching the blockchain did not work ({boot.reason}), so the node syncs it from the network instead. That takes longer.</p>
 		{/if}
+		{#if n?.work?.percent != null}<Progress value={n.work.percent} max={100} class="h-1.5" />{/if}
 		{#if n && !n.error && !n.synced && !(boot && boot.state !== 'failed')}
 			<div class="flex flex-col gap-1.5">
 				<Progress value={(n.sync_progress ?? 0) * 100} max={100} class="h-1.5" />
