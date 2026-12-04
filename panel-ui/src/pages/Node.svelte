@@ -55,7 +55,8 @@
 				: w?.kind === 'checking' ? `The node did not stop cleanly last time, so it checks its data first.${w.percent === 99 ? ' Almost done.' : left} Leave it on.`
 				: w?.kind === 'packing' ? `${step}${so} This happens once, after the first sync, and saves space. Leave the node on; wallets can use it again afterwards.`.trim()
 				: w?.kind === 'running' ? 'The node is running but busy. If this lasts, it restarts by itself.'
-				: 'The node is opening its database. This takes up to a minute.';
+				: t >= 90 ? `The node is opening its database.${so} That is longer than usual, but it can happen. Leave it on.`
+				: 'The node is opening its database. This usually takes less than a minute, but sometimes much longer. Leave it on.';
 			return { title: workTitle(w), text };
 		}
 		if (n.synced && !n.peers?.total) return { title: 'Up to date, looking for other nodes', text: 'It has no connections right now. Check the network cable or Wi-Fi.' };
