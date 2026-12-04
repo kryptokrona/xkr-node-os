@@ -166,7 +166,7 @@
 					<div class="flex flex-col gap-2">
 						<h1 class="text-2xl">The light</h1>
 						<p class="text-muted-foreground text-sm leading-relaxed">
-							<b>Automatic</b> shows how the node is doing: blue while it catches up, teal when all is well, amber or red if
+							<b>Automatic</b> shows how the node is doing: blue while it catches up, an amber ring that fills while it checks its data, teal when all is well, amber or red if
 							something needs attention. A fixed colour replaces the teal; problems still show in amber or red.
 						</p>
 					</div>

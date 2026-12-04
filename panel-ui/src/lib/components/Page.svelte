@@ -1,6 +1,8 @@
 <!-- A page: the 60 px title bar of Aesir and a scrolling body. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import Dot from './Dot.svelte';
+	import { live } from '$lib/live.svelte.js';
 	let {
 		title,
 		subtitle = '',
@@ -24,6 +26,12 @@
 	</header>
 	<div class="min-h-0 flex-1 overflow-y-auto">
 		<div class="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-5 sm:px-8 sm:py-6">
+			{#if live.status?.node?.error && title !== 'Node'}
+				<a href="#/node" class="bg-card border-border hover:bg-accent flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm transition-colors">
+					<Dot state="warn" pulse />
+					<span><span class="text-title">{live.health.label}.</span> <span class="text-muted-foreground">Wallets can’t use the node until it’s ready.</span></span>
+				</a>
+			{/if}
 			{@render children()}
 		</div>
 	</div>

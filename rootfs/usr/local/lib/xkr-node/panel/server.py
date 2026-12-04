@@ -322,6 +322,7 @@ HISTORY = collections.deque(maxlen=1440)
 # loses at most the last half hour. About 100 KB for a full day.
 HISTORY_RUN = Path(os.environ.get("XKR_HISTORY_RUN", "/run/xkr-panel/history.json"))
 HISTORY_DISK = STATE_DIR / "history.json"
+WORK_RUN = HISTORY_RUN.with_name("work.json")
 HISTORY_DISK_EVERY = 1800
 _history_disk_t = 0.0
 
@@ -421,6 +422,13 @@ def history_sample():
         p["height"] = node.get("height")
         p["peers"] = (node.get("peers") or {}).get("total")
         p["hugin"] = (node.get("hugin") or {}).get("clients") if node.get("hugin") else None
+    try:  # for the light (led.py), which shows the progress of a database check
+        if node.get("error"):
+            WORK_RUN.write_text(json.dumps(node_work(node.get("maintenance", False))))
+        else:
+            WORK_RUN.unlink(missing_ok=True)
+    except OSError:
+        pass
     try:
         p["temp"] = round(max(int(x.read_text()) / 1000 for x in Path("/sys/class/thermal").glob("thermal_zone*/temp")), 1)
     except (OSError, ValueError):

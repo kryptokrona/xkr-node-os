@@ -10,6 +10,7 @@
 What the light shows (colour setting "auto"):
   white, slow breathing     waiting for setup (no password yet)
   blue arc + moving spark   catching up; the arc is the sync progress
+  amber arc + moving spark  checking its database after an unclean stop (the arc is the progress), or packing it
   teal, slow breathing      in sync with peers
   amber pulse               node not answering / no peers
   red pulse                 database check failed (state hash mismatch)
@@ -45,6 +46,7 @@ COUNT = int(os.environ.get("XKR_LED_COUNT", "16"))
 ORDER = os.environ.get("XKR_LED_ORDER", "GRB")
 RPC = os.environ.get("XKR_RPC", "http://127.0.0.1:11898")
 STATE = Path(os.environ.get("XKR_STATE_DIR", "/var/lib/xkr-node"))
+WORK = Path(os.environ.get("XKR_WORK", "/run/xkr-panel/work.json"))  # written by the panel once a minute
 FACTORY = Path(os.environ.get("XKR_FACTORY_STATE", "/run/xkr-factory-test.json"))
 HZ = 2_400_000
 FPS = 30
@@ -122,7 +124,7 @@ class Status:
     """Polled in the background so a slow RPC never stalls the animation."""
 
     def __init__(self):
-        self.node, self.settings, self.setup_needed, self.factory = None, {}, False, None
+        self.node, self.settings, self.setup_needed, self.factory, self.work = None, {}, False, None, {}
         threading.Thread(target=self.loop, daemon=True).start()
 
     def loop(self):
@@ -132,6 +134,10 @@ class Status:
                     self.node = json.loads(r.read())
             except Exception:
                 self.node = None
+            try:
+                self.work = json.loads(WORK.read_text()) if self.node is None else {}
+            except (OSError, ValueError):
+                self.work = {}
             try:
                 self.settings = json.loads((STATE / "settings.json").read_text())
             except (OSError, ValueError):
@@ -164,6 +170,19 @@ def factory_frame(t, f):
     return [scale(TEST_CYCLE[int(t) % len(TEST_CYCLE)], on)] * COUNT
 
 
+def progress_frame(t, colour, bright, p):
+    """A ring filled to p (0-1), with a spark that runs round it."""
+    lit = max(0.0, min(1.0, p)) * COUNT
+    spark = (t * COUNT / 3.0) % COUNT  # one lap every 3 s
+    px = []
+    for i in range(COUNT):
+        k = 0.35 if i < lit else 0.05
+        d = min(abs(i - spark), COUNT - abs(i - spark))
+        k += max(0.0, 1 - d / 1.5) * 0.65
+        px.append(scale(colour, bright * min(1.0, k)))
+    return px
+
+
 def frame(t, st):
     if st.factory:
         return factory_frame(t, st.factory)
@@ -175,6 +194,8 @@ def frame(t, st):
     node = st.node
     breathe = lambda period, lo=0.25: lo + (1 - lo) * (0.5 - 0.5 * math.cos(2 * math.pi * t / period))
 
+    if node is None and st.work.get("kind") in ("checking", "packing"):
+        return progress_frame(t, AMBER, bright, (st.work.get("percent") or 0) / 100)
     if node is None:
         return [scale(AMBER, bright * breathe(2.0, 0.1))] * COUNT
     if (node.get("state") or {}).get("mismatch"):
@@ -182,16 +203,7 @@ def frame(t, st):
     if st.setup_needed and colour == "auto":
         return [scale(WHITE, bright * breathe(5.0, 0.15))] * COUNT
     if not node.get("synced"):
-        p = max(0.0, min(1.0, node.get("sync_progress") or 0))
-        lit = p * COUNT
-        spark = (t * COUNT / 3.0) % COUNT  # one lap every 3 s
-        px = []
-        for i in range(COUNT):
-            k = 0.35 if i < lit else 0.05
-            d = min(abs(i - spark), COUNT - abs(i - spark))
-            k += max(0.0, 1 - d / 1.5) * 0.65
-            px.append(scale(BLUE, bright * min(1.0, k)))
-        return px
+        return progress_frame(t, BLUE, bright, node.get("sync_progress") or 0)
     peers = (node.get("peers") or {}).get("total", 0)
     if not peers:
         return [scale(AMBER, bright * breathe(4.0, 0.3))] * COUNT

@@ -85,15 +85,15 @@
 			{
 				icon: Wallet,
 				title: 'Wallets',
-				on: true,
-				text: st?.mode === 'private' ? 'Private: only wallets you give an invite can connect.' : 'Public: any wallet can use your node.',
+				on: !n?.error,
+				text: n?.error ? 'Wallets can’t connect until the node is ready.' : st?.mode === 'private' ? 'Private: only wallets you give an invite can connect.' : 'Public: any wallet can use your node.',
 				href: '#/connect'
 			},
 			{
 				icon: MessagesSquare,
 				title: 'Hugin messages',
 				on: !!n?.hugin,
-				text: n?.hugin ? `Passing on messages for Hugin apps · ${plural(n.hugin.clients, 'app', 'apps')} connected` : 'Off. Turn it on in Settings to help Hugin apps.',
+				text: n?.error && st?.hugin ? 'On. Waits until the node is ready.' : n?.hugin ? `Passing on messages for Hugin apps · ${plural(n.hugin.clients, 'app', 'apps')} connected` : 'Off. Turn it on in Settings to help Hugin apps.',
 				href: '#/settings'
 			},
 			{
@@ -104,7 +104,7 @@
 					? n.p2pool.state === 'running'
 						? `Mining pool running · ${plural(n.p2pool.stratum_miners, 'miner', 'miners')} connected`
 						: 'Starts once the node is up to date.'
-					: 'Off.',
+					: n?.error && st?.p2pool ? 'On. Waits until the node is ready.' : 'Off.',
 				href: '#/settings'
 			}
 		];

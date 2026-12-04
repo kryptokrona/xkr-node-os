@@ -25,6 +25,11 @@
 	let sshKey = $state('');
 	let resetPw = $state('');
 
+	// a restart in the middle of a check begins it again
+	const again = $derived.by(() => {
+		const k = live.status?.node?.work?.kind;
+		return k === 'checking' ? 'The node is checking its database, and this starts the check over. It is better to wait.' : k === 'packing' ? 'The node is packing its database, and this interrupts it. It is better to wait.' : '';
+	});
 	const err = (e: unknown) => toast.error(String((e as Error).message));
 	// a failed check (502) or install still sends the update state along
 	const keep = (e: unknown) => {
@@ -200,11 +205,11 @@
 	<Section title="Power">
 		<div class="border-border divide-border divide-y rounded-xl border">
 			<Field title="Node service" description="Restarts xkrd only.">
-				<Confirm title="Restart the node service?" text="It is back within a minute." confirm="Restart" onconfirm={() => act('restart-node', 'Node service restarting')}>Restart</Confirm>
+				<Confirm title="Restart the node service?" text={again || 'It is back within a minute.'} confirm="Restart" onconfirm={() => act('restart-node', 'Node service restarting')}>Restart</Confirm>
 			</Field>
 			<Field title="Device">
-				<Confirm title="Reboot the device?" text="The panel is back in about a minute." confirm="Reboot" onconfirm={() => act('reboot', 'Rebooting')}>Reboot</Confirm>
-				<Confirm title="Shut down?" text="You need to unplug and replug the power to start it again." confirm="Shut down" danger onconfirm={() => act('poweroff', 'Shutting down')}>Shut down</Confirm>
+				<Confirm title="Reboot the device?" text={again || 'The panel is back in about a minute.'} confirm="Reboot" onconfirm={() => act('reboot', 'Rebooting')}>Reboot</Confirm>
+				<Confirm title="Shut down?" text="{again} You need to unplug and replug the power to start it again." confirm="Shut down" danger onconfirm={() => act('poweroff', 'Shutting down')}>Shut down</Confirm>
 			</Field>
 		</div>
 	</Section>
