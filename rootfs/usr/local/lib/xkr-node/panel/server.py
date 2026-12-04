@@ -228,12 +228,22 @@ def update_info():
     return out
 
 
+UPTIME = Path("/proc/uptime")
+
+
 def rpc_status():
     try:
         with urllib.request.urlopen(RPC + "/status", timeout=3) as r:
-            return json.loads(r.read())
+            s = json.loads(r.read())
     except Exception as e:  # node down, starting, or busy
         return {"error": str(e)}
+    # xkrd counts from the clock time it started at. Without a clock battery that is an old date until
+    # the time arrives from the internet, so never longer than the device has been on.
+    try:
+        s["uptime"] = min(s["uptime"], int(float(UPTIME.read_text().split()[0])))
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return s
 
 
 # The Node page's graphs: one sample a minute, the last 24 hours, in memory only (no SD-card
@@ -331,7 +341,7 @@ def history_loop():
 def system_info():
     info = {}
     try:
-        info["uptime"] = float(Path("/proc/uptime").read_text().split()[0])
+        info["uptime"] = float(UPTIME.read_text().split()[0])
     except OSError:
         pass
     try:
@@ -743,6 +753,7 @@ class Redirect(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 64         # a browser opens several connections at once
     address_family = socket.AF_INET6
 
     def server_bind(self):

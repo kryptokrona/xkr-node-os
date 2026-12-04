@@ -52,6 +52,7 @@ qemu-system-aarch64 -name xkr-test-node -M virt,gic-version=3 -accel hvf -cpu ho
   -chardev "file,id=c,path=$W/console.log" -device pci-serial,chardev=c \
   -chardev "file,id=m,path=$W/memory.log,append=on" -device pci-serial,chardev=m \
   -device qemu-xhci,id=x -drive "file=$W/disk.img,format=raw,if=none,id=d,discard=unmap" -device usb-storage,drive=d,bus=x.0 \
-  -netdev user,id=n,hostfwd=tcp:127.0.0.1:8443-:443 -device usb-net,netdev=n,bus=x.0 \
+  -netdev "user,id=n$(printf ',hostfwd=tcp:127.0.0.1:%s-:443' {18443..18450})" -device usb-net,netdev=n,bus=x.0 \
   -monitor "unix:$W/monitor,server,nowait" -pidfile "$W/pid" -daemonize
+nohup python3 "$(dirname "$0")/vm-relay.py" "$(cat "$W/pid")" >/dev/null 2>&1 &
 echo "started with $MB MB: https://localhost:8443 in about a minute"

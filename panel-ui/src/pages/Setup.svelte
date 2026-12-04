@@ -37,7 +37,7 @@
 	}
 
 	const text = {
-		password: ['Welcome', 'Your node is running and already holds the whole Kryptokrona blockchain. Choose a password to protect this page (at least 10 characters).'],
+		password: ['Welcome', 'Your node is running. Choose a password to protect this page (at least 10 characters).'],
 		repeat: ['Once more', 'Type the same password again.']
 	};
 </script>
