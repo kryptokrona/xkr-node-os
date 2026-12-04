@@ -34,7 +34,7 @@ if [[ -n "${1:-}" ]]; then
 #!/bin/bash
 while :; do
   x=$(pgrep -x xkrd | head -1)
-  echo "$(date +%H:%M) used=$(free -m | awk '/^Mem/{u=$3;a=$7} /^Swap/{s=$3} END{print u"MB available="a"MB swap="s"MB"}') xkrd=$(awk '/^(VmRSS|RssAnon|VmHWM)/{printf "%s%dMB ",$1,$2/1024}' "/proc/$x/status" 2>/dev/null)chain=$(du -sm /var/lib/xkr 2>/dev/null | cut -f1)MB oom=$(journalctl -k -b --no-pager 2>/dev/null | grep -c 'Out of memory') restarts=$(systemctl show -P NRestarts xkrd)" > /dev/ttyS1
+  echo "$(date +%H:%M) used=$(free -m | awk '/^Mem/{u=$3;a=$7} /^Swap/{s=$3} END{print u"MB available="a"MB swap="s"MB"}') xkrd=$(awk '/^(VmRSS|RssAnon|VmHWM|VmSwap)/{printf "%s%dMB ",$1,$2/1024}' "/proc/$x/status" 2>/dev/null)chain=$(du -sm /var/lib/xkr 2>/dev/null | cut -f1)MB oom=$(journalctl -k -b --no-pager 2>/dev/null | grep -c 'Out of memory') restarts=$(systemctl show -P NRestarts xkrd)" > /dev/ttyS1
   sleep 60
 done
 P
