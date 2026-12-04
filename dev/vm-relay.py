@@ -39,6 +39,10 @@ async def main():
 
 
 try:
+    os.setsid()         # so it does not close with the shell that started it
+except PermissionError:
+    pass
+try:
     asyncio.run(main())
 except ProcessLookupError:
     pass

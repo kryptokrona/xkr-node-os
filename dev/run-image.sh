@@ -18,7 +18,9 @@ if [[ "${1:-}" == stop ]]; then
   for _ in $(seq 90); do running || { echo "stopped"; exit 0; }; sleep 1; done
   echo "it does not shut down; force it with: kill $(cat "$W/pid")" >&2; exit 1
 fi
-running && { echo "already running: https://localhost:8443"; exit 0; }
+# does nothing if the relay is already there
+relay() { nc -z 127.0.0.1 8443 2>/dev/null || nohup python3 "$(dirname "$0")/vm-relay.py" "$(cat "$W/pid")" >"$W/relay.log" 2>&1 </dev/null & }
+running && { relay; echo "already running: https://localhost:8443"; exit 0; }
 
 if [[ -n "${1:-}" ]]; then
   [[ ! -e "$W/disk.img" ]] || { echo "$W/disk.img exists: delete it first to start over" >&2; exit 1; }
@@ -54,5 +56,5 @@ qemu-system-aarch64 -name xkr-test-node -M virt,gic-version=3 -accel hvf -cpu ho
   -device qemu-xhci,id=x -drive "file=$W/disk.img,format=raw,if=none,id=d,discard=unmap" -device usb-storage,drive=d,bus=x.0 \
   -netdev "user,id=n$(printf ',hostfwd=tcp:127.0.0.1:%s-:443' {18443..18450})" -device usb-net,netdev=n,bus=x.0 \
   -monitor "unix:$W/monitor,server,nowait" -pidfile "$W/pid" -daemonize
-nohup python3 "$(dirname "$0")/vm-relay.py" "$(cat "$W/pid")" >/dev/null 2>&1 &
+relay
 echo "started with $MB MB: https://localhost:8443 in about a minute"
