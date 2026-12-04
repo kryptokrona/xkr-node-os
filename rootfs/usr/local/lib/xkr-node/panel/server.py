@@ -236,6 +236,9 @@ def rpc_status():
     try:
         with urllib.request.urlopen(RPC + "/status", timeout=3) as r:
             s = json.loads(r.read())
+    except urllib.error.HTTPError as e:  # after a long sync xkrd repacks its database and answers 500
+        busy = b"maintenance in progress" in e.read(4096)
+        return {"error": str(e), "maintenance": busy}
     except Exception as e:  # node down, starting, or busy
         return {"error": str(e)}
     # xkrd counts from the clock time it started at. Without a clock battery that is an old date until

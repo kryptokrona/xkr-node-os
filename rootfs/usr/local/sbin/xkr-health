@@ -4,6 +4,8 @@
 #
 # xkrd counts as hung after 3 checks in a row (about 6 minutes) where /status gives no answer
 # within 20 s. It is left alone while it starts (first 5 minutes) and while an update runs.
+# After a long sync xkrd repacks its database: /status then says so with an error 500, for as long as
+# it takes. That is an answer too.
 set -uo pipefail
 RPC=${XKR_RPC:-http://127.0.0.1:11898}
 FAILS=${XKR_HEALTH_FAILS:-/run/xkr-health.fails}
@@ -19,7 +21,8 @@ since=$(systemctl show xkrd -p ActiveEnterTimestampMonotonic --value)
 now=$(awk '{printf "%d", $1 * 1000000}' "$UPTIME")
 (( now - since < 300000000 )) && { rm -f "$FAILS"; exit 0; }           # still starting
 
-if curl -fs --max-time 20 "$RPC/status" >/dev/null; then
+answer=$(curl -s --max-time 20 -w ' http=%{http_code}' "$RPC/status")
+if [[ "$answer" == *' http=200' || "$answer" == *'maintenance in progress'* ]]; then
   rm -f "$FAILS"
   exit 0
 fi

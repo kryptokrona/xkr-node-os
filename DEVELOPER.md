@@ -46,8 +46,10 @@ The panel then shows sync status, peers, temperature and storage. It can:
 
 ## When xkrd crashes or hangs
 - **Crash, kill or unexpected exit:** systemd starts xkrd again after 10 seconds (`Restart=always`, no start limit). `systemctl stop` (updates, factory reset, shutdown) still stops it.
-- **Hang** (running, but not answering): `xkr-health.timer` asks xkrd's `/status` every 2 minutes, with a 20 s timeout. After 3 misses in a row (about 6 minutes) it restarts xkrd. It leaves xkrd alone in its first 5 minutes after a start and while an update runs (`/run/xkr-update.lock`).
+- **Hang** (running, but not answering): `xkr-health.timer` asks xkrd's `/status` every 2 minutes, with a 20 s timeout. After 3 misses in a row (about 6 minutes) it restarts xkrd. It leaves xkrd alone in its first 5 minutes after a start and while an update runs (`/run/xkr-update.lock`). After a long sync xkrd repacks its database and answers `/status` with an error 500 that says so; that counts as an answer.
 - Meanwhile the LED turns amber and the panel shows "Node is starting". The database is crash-safe.
+- **Memory on 1 GB boards:** `xkr-firstboot` makes a 1 GB swap file on the card (`/var/xkr-swap`) and turns off compressed swap in memory, which took memory from xkrd when it needed it most. `xkrd.service` sets a low swappiness to spare the card, and allocator limits (`MALLOC_*`), without which xkrd grew past 800 MB while it synced.
+- **Sync estimate:** the panel goes by the work left, not the number of blocks: `panel/sync-work.json`, made by `dev/sync-work.py` from a node with the whole chain. Remake it now and then; without it every block counts the same.
 
 ## Mining with spare power (opt-in)
 Off by default. The owner turns it on in Settings → Mining. It mines only into this node's own p2pool, never into an outside pool.

@@ -46,6 +46,8 @@
 		}
 		if (n.state?.mismatch)
 			return { title: 'The blockchain data needs attention', text: 'It does not match what the node expects. Restart the node; if this stays, look at the Log.' };
+		if (n.maintenance)
+			return { title: 'Packing the blockchain', text: 'The blockchain is here, and your node is packing it to save space. This happens once, after the first sync. Leave the node on; wallets can use it again afterwards.' };
 		if (n.error) return { title: 'Your node is starting', text: 'This takes up to a minute, also after an update or a crash.' };
 		if (n.synced && !n.peers?.total) return { title: 'Up to date, looking for other nodes', text: 'It has no connections right now. Check the network cable or Wi-Fi.' };
 		if (n.synced) return { title: 'Your node is running', text: `Up to date with the Kryptokrona network. The last block arrived ${ago(n.top_block_timestamp, live.now)}.` };
