@@ -13,6 +13,7 @@
 # Every boot: if the XKRCONF partition holds a file named RESET (made on any computer),
 # do a factory reset: password and settings go, the chain stays, the panel asks for a new password.
 # Every boot: a file named FACTORY_TEST there starts the burn-in test (xkr-factory-test).
+# Every boot: a board with 1 GB of memory gets 1 GB of swap on the card.
 set -uo pipefail
 log() { echo "xkr-firstboot: $*"; }
 
@@ -120,6 +121,24 @@ check_factory() {   # FACTORY_TEST -> /run/xkr-factory-test.conf (starts xkr-fac
   done
 }
 
+# Armbian swaps to compressed memory (zram). What xkrd holds is mostly signatures and keys, which do not
+# compress: it frees no memory, and a busy sync froze the node. So swap on the card instead, as a last resort
+# (xkrd.service sets vm.swappiness, after Armbian has set its own).
+setup_swap() {
+  local f=/var/xkr-swap d
+  (( $(awk '/^MemTotal/{print $2}' /proc/meminfo) < 1500000 )) || return 0
+  if [[ "$(stat -c %s "$f" 2>/dev/null)" != 1073741824 ]]; then
+    (( $(df -B1M --output=avail /var | tail -1) > 2048 )) || { log "no room for swap"; return 0; }
+    rm -f "$f"
+    (umask 077; fallocate -l 1G "$f") && mkswap -q "$f" || { log "cannot make the swap file"; rm -f "$f"; return 0; }
+  fi
+  grep -q "^$f " /proc/swaps || swapon "$f" || { log "cannot use the swap file"; return 0; }
+  echo 0 > /sys/module/zswap/parameters/enabled 2>/dev/null
+  for d in $(awk '$1 ~ "^/dev/zram" {print $1}' /proc/swaps); do swapoff "$d"; done
+  return 0
+}
+
+setup_swap
 if [[ ! -e "$MARK" ]]; then
   log "first boot"
   grow_data

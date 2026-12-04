@@ -57,6 +57,7 @@ systemctl is-active -q xkrd || journalctl -u xkrd -n 15 -o cat --no-pager | cut 
 for u in $(systemctl --failed --plain --no-legend | awk '{print $1}'); do journalctl -u "$u" -n 8 -o cat --no-pager | cut -c1-300; done
 echo "PROBE hostname=$(hostname)"
 echo "PROBE passwords=$(awk -F: '$2 !~ /^[!*]/ {printf "%s ", $1}' /etc/shadow)"
+echo "PROBE swap=$(awk 'NR>1 {printf "%s ", $1}' /proc/swaps)$(cat /proc/sys/vm/swappiness)"
 echo "PROBE chain-owner=$(stat -c %U /var/lib/xkr)"
 echo "PROBE not-root=$(find / /etc /usr /opt -maxdepth 8 -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp -o -path /home -o -path /var \) -prune -o \( -nouser -o -uid +999 \) -print 2>/dev/null | sort -u | head -5 | tr '\n' ' ')"
 echo "PROBE done"
@@ -97,6 +98,7 @@ check "SSH is off"                        "$(probe ssh)" inactive
 check "no factory test without its file"  "$(probe xkr-factory-test)" inactive
 check "mining is off"                     "$(probe xkr-miner)" inactive
 check "named after its unit id"           "$(probe hostname)" xkr-b00tst
+check "1 GB of memory: swap on the card only" "$(probe swap)" "/var/xkr-swap 10"
 check "the chain folder belongs to xkr"   "$(probe chain-owner)" xkr
 [[ -z "$(probe passwords | tr -d ' ')" ]] && echo "ok    no account has a password" || { echo "FAIL  accounts with a password: $(probe passwords)"; fails=$((fails+1)); }
 [[ -z "$(probe not-root | tr -d ' ')" ]] && echo "ok    the system's files belong to root" || { echo "FAIL  not owned by a system account: $(probe not-root)"; fails=$((fails+1)); }

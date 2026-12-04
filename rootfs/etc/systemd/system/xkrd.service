@@ -17,7 +17,12 @@ Group=xkr
 # Board defaults (database cache) come from /etc/xkr-node/board.env.
 EnvironmentFile=/etc/xkr-node/board.env
 EnvironmentFile=-/etc/xkr-node/xkrd.env
+# Swap on the card (xkr-firstboot) only when memory runs out, to spare the card.
+ExecStartPre=-+/bin/sh -c 'grep -q ^/var/xkr-swap /proc/swaps && echo 10 > /proc/sys/vm/swappiness'
 ExecStart=/opt/xkr/current/xkrd --data-dir /var/lib/xkr --db-cache-mb ${XKR_DB_CACHE_MB} --no-console --log-json $XKRD_ARGS
+# glibc keeps freed memory per thread, which doubled xkrd's size while it synced (over 800 MB on a 1 GB
+# board). Few arenas, and big blocks go straight back to the system.
+Environment=MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072
 # SIGTERM is xkrd's clean shutdown; give the database time to flush.
 KillSignal=SIGTERM
 TimeoutStopSec=120
