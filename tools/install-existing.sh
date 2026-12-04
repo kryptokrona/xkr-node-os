@@ -122,7 +122,7 @@ step "checking"
 [[ "$(uname -m)" == aarch64 ]] || die "arm64 only"
 . /etc/os-release; [[ "${VERSION_CODENAME:-}" == trixie ]] || die "Debian 13 (trixie) only, this is ${PRETTY_NAME:-unknown}"
 [[ -n "$OWNER" ]] && id "$OWNER" >/dev/null 2>&1 || die "--owner must be the account that runs the node now"
-[[ -x "$RELEASE/xkrd" && -f "$RELEASE/libbare-kit.so" ]] || die "--release must hold xkrd and libbare-kit.so"
+[[ -x "$RELEASE/xkrd" && -f "$RELEASE/libbare-kit.so" && -d "$RELEASE/bridge" ]] || die "--release must hold xkrd, libbare-kit.so and bridge/"
 [[ -f "$OLD_DATA/chain.redb" ]] || die "--data must hold chain.redb"
 [[ -z "$PAYOUT" || "$PAYOUT" =~ ^(SEKR|Xkr)[1-9A-HJ-NP-Za-km-z]{80,110}$ ]] || die "--payout is not an XKR address"
 [[ -z "$PUBNAME" || "$PUBNAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "--public-name is not a host name"
@@ -167,6 +167,8 @@ install -d "/opt/xkr/$XKR_VER"
 for f in xkrd xkr-miner xkrwallet xkr-walletd xkr-wallet-api libbare-kit.so LICENSE README.md; do
   [[ -e "$RELEASE/$f" ]] && install -m "$([[ -x "$RELEASE/$f" && $f != *.so ]] && echo 755 || echo 644)" "$RELEASE/$f" "/opt/xkr/$XKR_VER/$f"
 done
+# the Hyperswarm bridge: without it xkrd only has its plain TCP connections, and no Hugin
+rm -rf "/opt/xkr/$XKR_VER/bridge"; cp -r "$RELEASE/bridge" "/opt/xkr/$XKR_VER/bridge"; chmod -R u=rwX,go=rX "/opt/xkr/$XKR_VER/bridge"
 ln -sfn "$XKR_VER" /opt/xkr/current
 for b in xkrd xkrwallet xkr-walletd xkr-wallet-api xkr-miner; do
   [[ -x "/opt/xkr/current/$b" ]] && ln -sfn "/opt/xkr/current/$b" "/usr/local/bin/$b"
