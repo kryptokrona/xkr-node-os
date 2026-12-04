@@ -7,8 +7,8 @@
 # 1. reads height and top hash from the running node (/status), then stops it cleanly
 # 2. `xkrd db compact`      packs the file (smaller image, faster flashing)
 # 3. `xkrd db verify-state` recomputes the state hashes against the built-in list
-# 4. copies only chain.redb: private-node secret, Hugin identity and peer lists stay
-#    behind, so no two units share an identity
+# 4. copies only chain.redb: the node's keys, private-node secret, Hugin identity and peer lists
+#    stay behind, so the snapshot says nothing about this node and no two units share an identity
 # 5. writes chain.redb.sha256 and snapshot.json, starts the node again
 #
 # Run it on a Linux box or Mac with a synced node; the node must use the same xkrd release
@@ -35,12 +35,10 @@ trap '[[ -n "$SERVICE" ]] && sudo systemctl start "$SERVICE"' EXIT
 
 "$XKRD" db compact --data-dir "$DATA"
 "$XKRD" db verify-state --data-dir "$DATA"
-"$XKRD" db stats --data-dir "$DATA" > "$DATA/.snapshot-stats.txt" || true
 
 mkdir -p "$OUT"
 cp --sparse=always "$DATA/chain.redb" "$OUT/chain.redb" 2>/dev/null || cp "$DATA/chain.redb" "$OUT/chain.redb"
 (cd "$OUT" && { sha256sum chain.redb 2>/dev/null || shasum -a 256 chain.redb; } > chain.redb.sha256)
-mv "$DATA/.snapshot-stats.txt" "$OUT/db-stats.txt" 2>/dev/null || true
 python3 - "$OUT" "$height" "$top" "$("$XKRD" --version 2>/dev/null | head -1)" <<'PY'
 import json, os, sys, datetime
 out, height, top, ver = sys.argv[1:5]
