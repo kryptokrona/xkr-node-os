@@ -4,11 +4,13 @@
     dev/sync-work.py http://127.0.0.1:11898 > rootfs/usr/local/lib/xkr-node/panel/sync-work.json
 
 Samples block headers along the chain. The work of a block is its bytes plus BLOCK, a fixed cost per
-block in the same unit. It prints [[height, work so far], ...]."""
+block in the same unit, and it rises with the height (GROWTH per million blocks): the database gets
+bigger and slower. Both fit a full sync on a 1 GB machine, where the time left was then off by 7 % on
+average, and by 32 % with every block counted the same. It prints [[height, work so far], ...]."""
 import concurrent.futures, json, sys, time, urllib.request
 
 STEP, SAMPLES = 25_000, 400
-BLOCK = 2_000
+BLOCK, GROWTH = 500, 2
 
 
 def rpc(url, height):
@@ -32,7 +34,7 @@ def main(url):
             heads = list(pool.map(lambda h: rpc(url, h), range(start + 1, start + STEP, STEP // SAMPLES)))
             size = sum(b["block_size"] for b in heads) / len(heads)
             txs = sum(b["num_txes"] for b in heads) / len(heads)
-            work += round((BLOCK + size) * STEP)
+            work += round((BLOCK + size) * (1 + GROWTH * start / 1e6) * STEP)
             table.append([start + STEP, work])
             print(f"{start:>9}  {size:8.0f} bytes  {txs:5.2f} transactions a block", file=sys.stderr)
     print("[" + ",\n ".join(json.dumps(row) for row in table) + "]")
