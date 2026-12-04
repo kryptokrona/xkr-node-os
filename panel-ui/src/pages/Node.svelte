@@ -19,7 +19,7 @@
 	import ColumnChart from '$lib/components/charts/ColumnChart.svelte';
 	import { api, type History } from '$lib/api.js';
 	import { live } from '$lib/live.svelte.js';
-	import { int, bytes, duration, ago, percent, local, hashrate, minerState } from '$lib/format.js';
+	import { int, bytes, duration, roughly, ago, percent, local, hashrate, minerState } from '$lib/format.js';
 
 	const s = $derived(live.status);
 	const n = $derived(s?.node);
@@ -50,10 +50,13 @@
 		if (n.synced && !n.peers?.total) return { title: 'Up to date, looking for other nodes', text: 'It has no connections right now. Check the network cable or Wi-Fi.' };
 		if (n.synced) return { title: 'Your node is running', text: `Up to date with the Kryptokrona network. The last block arrived ${ago(n.top_block_timestamp, live.now)}.` };
 		const left = Math.max(0, (n.network_height ?? 0) - (n.height ?? 0));
-		const bps = n.download?.active ? n.download.blocks_per_second : 0;
+		const todo = `${int(left)} blocks to go`;
 		return {
 			title: 'Catching up with the network',
-			text: bps > 0 ? `${int(left)} blocks to go, about ${duration(left / bps)} left.` : `${int(left)} blocks to go. Waiting for other nodes to send them.`
+			text:
+				!n.download?.active ? `${todo}. Waiting for other nodes to send them.`
+				: n.sync_left != null ? `${todo}, about ${roughly(n.sync_left)} left.`
+				: `${todo}. Working out how long it will take.`
 		};
 	});
 

@@ -41,6 +41,21 @@ export function duration(s: number | null | undefined) {
 	return `${s}s`;
 }
 
+/** A rough time in words, for estimates: "25 minutes", "3½ hours", "2 days" */
+export function roughly(s: number) {
+	const m = s / 60, h = m / 60;
+	if (m < 1.5) return 'a minute';
+	if (m < 10) return `${Math.round(m)} minutes`;
+	if (m < 57.5) return `${Math.round(m / 5) * 5} minutes`;
+	if (h < 1.25) return 'an hour';
+	if (h < 4.75) {
+		const half = Math.round(h * 2);
+		return `${Math.floor(half / 2)}${half % 2 ? '½' : ''} hours`;
+	}
+	if (h < 47.5) return `${Math.round(h)} hours`;
+	return `${Math.round(h / 24)} days`;
+}
+
 export const ago = (ts: number | null | undefined, now = Date.now() / 1000) => (ts ? `${duration(now - ts)} ago` : '–');
 // Rounded down, so 99.97 % reads 99.9 % rather than a finished-looking 100.0 %.
 export const percent = (p: number | null | undefined, digits = 1) =>

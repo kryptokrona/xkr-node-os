@@ -65,6 +65,8 @@ export type NodeInfo = {
 	network_height: number;
 	top_block_timestamp: number;
 	download?: { active: boolean; blocks_per_second: number };
+	/** seconds until the sync is done, from the last 15 minutes; null while there is too little to go by */
+	sync_left?: number | null;
 	peers?: { total: number; legacy_outgoing: number; legacy_incoming: number; hyper: number | null };
 	/** the Hugin relay, null while it is off */
 	hugin?: { clients?: number; messages?: number; nodes?: number } | null;

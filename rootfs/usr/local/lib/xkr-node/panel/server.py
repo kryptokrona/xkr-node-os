@@ -23,6 +23,7 @@ Environment (production values in xkr-panel.service; dev/run-dev.sh overrides th
   XKR_JOURNAL     journalctl -u xkrd -o cat --no-pager -n 4000
 """
 
+import bisect
 import collections
 import hashlib
 import hmac
@@ -309,9 +310,48 @@ def bootstrap_info():
     return None
 
 
+# Time left of a sync. Later blocks hold far more data than early ones, so blocks left / blocks a second
+# is much too short. sync-work.json says how much work the chain is up to some heights (measured on a
+# real sync, dev/sync-work.py); the speed is the average over the last 15 minutes.
+try:
+    SYNC_WORK = json.loads(Path(os.environ.get("XKR_SYNC_WORK", Path(__file__).with_name("sync-work.json"))).read_text())
+except (OSError, ValueError):
+    SYNC_WORK = []
+if len(SYNC_WORK) < 2:
+    SYNC_WORK = [[0, 0], [1, 1]]  # no table: every block counts the same
+SYNC = collections.deque(maxlen=16)  # (monotonic time, height): the clock jumps when the time arrives
+
+
+def sync_work(height):
+    i = min(max(1, bisect.bisect_left(SYNC_WORK, [height])), len(SYNC_WORK) - 1)
+    (h0, w0), (h1, w1) = SYNC_WORK[i - 1], SYNC_WORK[i]  # past the table: as the last part of it
+    return w0 + (height - h0) * (w1 - w0) / (h1 - h0)
+
+
+def sync_sample(node):
+    height = node.get("height")
+    if node.get("synced") or height is None or (SYNC and height < SYNC[-1][1]):
+        SYNC.clear()
+    if height is not None and not node.get("synced"):
+        SYNC.append((time.monotonic(), height))
+
+
+def sync_left(node):
+    """Seconds until the node is up to date; None until there are 3 minutes to go by, or while it stands still."""
+    pts = list(SYNC)
+    height, net = node.get("height"), node.get("network_height")
+    if node.get("synced") or not height or not net or len(pts) < 4:
+        return None
+    done = sync_work(pts[-1][1]) - sync_work(pts[0][1])
+    if done <= 0:
+        return None
+    return round(max(0, sync_work(net) - sync_work(height)) * (pts[-1][0] - pts[0][0]) / done)
+
+
 def history_sample():
     node, p = rpc_status(), {"t": int(time.time())}
     if not node.get("error"):
+        sync_sample(node)
         p["height"] = node.get("height")
         p["peers"] = (node.get("peers") or {}).get("total")
         p["hugin"] = (node.get("hugin") or {}).get("clients") if node.get("hugin") else None
@@ -539,6 +579,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(401, {"error": "login required"})
         if path == "/api/status":
             s, node = settings(), rpc_status()
+            if not node.get("error"):
+                node["sync_left"] = sync_left(node)
             return self._send(200, {"node": node, "system": system_info(), "settings": s,
                                     "miner": miner_info(s, node), "bootstrap": bootstrap_info(), **unit_info()})
         if path == "/api/history":
