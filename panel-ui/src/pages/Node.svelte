@@ -103,7 +103,7 @@
 				on: !!n?.p2pool,
 				text: n?.p2pool
 					? n.p2pool.state === 'running'
-						? `Mining pool running · ${plural(n.p2pool.stratum_miners, 'miner', 'miners')} connected`
+						? `Mining pool running · ${plural(miners, 'miner', 'miners')} connected`
 						: 'Starts once the node is up to date.'
 					: n?.error && st?.p2pool ? 'On. Waits until the node is ready.' : 'Off.',
 				href: '#/settings'
@@ -130,6 +130,8 @@
 	});
 	const pts = $derived(history?.points ?? []);
 	const enough = $derived(pts.length >= 3);
+	// The node's own Hugin relay logs in to the pool too; it isn't a miner.
+	const miners = $derived(Math.max(0, (n?.p2pool?.stratum_miners ?? 0) - (n?.hugin?.p2pool?.connected ? 1 : 0)));
 	const series = (k: 'peers' | 'temp' | 'hugin' | 'mem') => pts.map((p) => ({ t: p.t, v: p[k] ?? null }));
 	const hasHugin = $derived(pts.some((p) => p.hugin != null));
 

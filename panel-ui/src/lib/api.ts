@@ -69,7 +69,7 @@ export type NodeInfo = {
 	sync_left?: number | null;
 	peers?: { total: number; legacy_outgoing: number; legacy_incoming: number; hyper: number | null };
 	/** the Hugin relay, null while it is off */
-	hugin?: { clients?: number; messages?: number; nodes?: number } | null;
+	hugin?: { clients?: number; messages?: number; nodes?: number; p2pool?: { connected?: boolean } } | null;
 	/** the built-in p2pool, null while it is off */
 	p2pool?: { state?: string; stratum_miners?: number; miners?: number; shares_found?: number; blocks_found?: number } | null;
 	/** with `error`: what the node is busy with; `part` of 3 while packing, `percent` while checking */
