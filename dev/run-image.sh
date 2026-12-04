@@ -5,8 +5,9 @@
 #   dev/run-image.sh                          start it again (the chain and settings stay)
 #   dev/run-image.sh stop
 #
-# The panel is at https://localhost:8443 and p2pool's miner port at 3333 (this Mac only). memory.log gets a line a minute. Faster than
-# a real Nano: the processor and SD card are not imitated. Needs: brew install qemu e2fsprogs.
+# The panel is at https://localhost:8443 and p2pool's miner port at 3333 (this Mac only). memory.log gets
+# a line a minute. Faster than a real Nano: the processor and SD card are not imitated. Needs:
+# brew install qemu e2fsprogs.
 set -euo pipefail
 W=${XKR_VM:-$HOME/xkr-test-node} MB=${XKR_VM_MB:-1024}
 DEBUGFS=$(brew --prefix e2fsprogs)/sbin/debugfs
@@ -47,7 +48,7 @@ P
   rm "$W/cmd" "$W/probe" "$W/probe.service"
   mv "$W/new.img" "$W/disk.img"
 fi
-[[ -f "$W/disk.img" ]] || { sed -n '2,10p' "$0"; exit 1; }
+[[ -f "$W/disk.img" ]] || { sed -n '2,11p' "$0"; exit 1; }
 
 qemu-system-aarch64 -name xkr-test-node -M virt,gic-version=3 -accel hvf -cpu host -smp 4 -m "$MB" -display none \
   -kernel "$W/vmlinuz" -append "root=/dev/sda1 rw rootwait console=ttyS0,115200 panic=5" \
