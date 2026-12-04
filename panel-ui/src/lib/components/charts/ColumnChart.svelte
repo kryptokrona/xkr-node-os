@@ -31,6 +31,8 @@
 		return step * 2;
 	});
 	const ticks = $derived([0, top / 2, top]);
+	// The axis has room for five characters: 400,000 reads 400k.
+	const tick = (v: number) => (top >= 10_000 && v ? `${+(v / 1000).toFixed(1)}k` : format(v));
 	const iw = $derived(Math.max(1, width - PAD.l - PAD.r));
 	const ih = $derived(height - PAD.t - PAD.b);
 	const slot = $derived(iw / Math.max(1, bars.length));
@@ -72,7 +74,7 @@
 		>
 			{#each ticks as v (v)}
 				<line x1={PAD.l} x2={PAD.l + iw} y1={y(v)} y2={y(v)} stroke="var(--border)" stroke-width="1" shape-rendering="crispEdges" />
-				<text x={PAD.l - 6} y={y(v)} dy="0.32em" text-anchor="end" class="fill-muted-foreground font-mono text-[10px] tabular-nums">{format(v)}</text>
+				<text x={PAD.l - 6} y={y(v)} dy="0.32em" text-anchor="end" class="fill-muted-foreground font-mono text-[10px] tabular-nums">{tick(v)}</text>
 			{/each}
 			{#if bars.length}
 				<text x={PAD.l} y={height - 4} class="fill-muted-foreground text-[10px]">{bars[0].label}</text>
