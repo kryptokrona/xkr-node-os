@@ -202,6 +202,7 @@ Do steps 1–3 on a Linux ARM64 machine. A Pi 5 with a USB SSD is ideal: it buil
    ```bash
    python3 producer/make_cards.py --image out/xkr-node-zero3-2026.11.27.img --board zero3
    ```
+   - Without `--image` it takes the newest image published on GitHub, downloads it once, checks it and keeps it in `~/.xkr-station/images` until a newer one is out.
    - Only removable disks between 28 and 140 GB are accepted, and you retype the disk name before anything is written.
    - After writing, the script puts a unit id on the card's XKRCONF partition. It saves an A6 paper card for the box to `production/cards/<unit>.html` and logs the unit in `production/units.csv`. There is no label on the case: the CE mark and WEEE bin are moulded into its underside, and the card carries everything else.
    - The box card is two-sided and looks like the panel. Front: a thank-you, the QR code and address of that unit's panel, and four setup steps. Back: the browser warning, the password reset, power and care, the CE and WEEE marks (official artwork in `producer/assets/`), the maker's name and address, the radio bands and power, and links to the declaration of conformity and the GPL source.
@@ -259,7 +260,7 @@ Other keys, all optional: `SYNC_MINUTES=90`, `TEMP_MAX=85` (°C), `MIN_LINK=1000
 `producer/station.py` runs on any machine on the rack's network (Mac, Pi or Linux; Python standard library only):
 ```bash
 python3 producer/station.py --snapshot snapshot/          # http://<this machine>:8100
-python3 producer/make_cards.py --image out/xkr-node-zero3-….img --board zero3 --factory-test http://<this machine>:8100
+python3 producer/make_cards.py --board zero3 --factory-test http://<this machine>:8100
 ```
 - **Chain:** serves `snapshot/` (the `make-snapshot.sh` output) to the nodes, resumable. A gigabit port feeds 3 to 5 nodes at full card speed; more just take longer. Refresh it nightly into a new folder and swap a symlink while no rack is downloading.
 - **Units page** (`/`): every unit as testing, passed, failed, silent (no word for 10 minutes) or shipped. It shows the step and temperature while testing, what failed, the hottest temperature, card and download speeds, and what is downloading now. `/unit/XKR-…` has every report, check by check.
@@ -275,6 +276,9 @@ python3 producer/make_cards.py --image out/xkr-node-zero3-….img --board zero3 
 - `/FACTORY_TEST` hands out a ready file for copying onto a card by hand.
 - The station trusts its network (anyone on it can post a report), so keep the rack on its own switch.
 - `dev/station-test.sh` runs `xkr-bootstrap` through it (with a resumed download), posts good and bad reports, checks the pages (and that node text is escaped), the packing rules, the comparison between units, and that changed records and a restored backup are recognised. CI runs it.
+
+## Running a Nano on a Mac
+`dev/run-image.sh xkr-node-zero3-….img` starts an image as a virtual machine with the Nano's own kernel and 1 GB of memory (`brew install qemu e2fsprogs`). The panel is at https://localhost:8443 and memory use is logged every minute. It doesn't imitate the board's speed, SD card, Wi-Fi or LEDs.
 
 ## Developing the panel on a laptop
 ```bash

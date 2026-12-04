@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Flash XKR Node cards: write the image, then give each card its own unit id and box card.
 
-  python3 producer/make_cards.py --image out/xkr-node-zero3-2026.11.27.img --board zero3
-  python3 producer/make_cards.py --image … --board pi5 --disk disk4 --disk disk5 --verify
-  python3 producer/make_cards.py --image … --board zero3 --factory-test http://10.0.0.2:8100
+  python3 producer/make_cards.py --board zero3 --factory-test http://10.0.0.2:8100
+  python3 producer/make_cards.py --board zero3 --disk disk4 --disk disk5 --verify
+  python3 producer/make_cards.py --board zero3 --image out/xkr-node-zero3-2026.11.27.img
+
+Without --image it uses the newest image published on GitHub: downloaded once, checked, and kept in
+~/.xkr-station/images until a newer one is out. Without internet it uses the one it has.
 
 --factory-test puts FACTORY_TEST on each card: it boots into the burn-in test, fetches the chain
 from that station (producer/station.py) and reports there. After a pass the node removes the
@@ -20,6 +23,7 @@ disk names back before anything is written.
 import argparse
 import hashlib
 import json
+import lzma
 import os
 import platform
 import plistlib
@@ -28,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -36,6 +41,8 @@ import unit_card  # noqa: E402
 
 MAC = platform.system() == "Darwin"
 MIN_GB, MAX_GB = 28, 140
+RELEASES = os.environ.get("XKR_RELEASES", "https://api.github.com/repos/kryptokrona/xkr-node-os/releases?per_page=100")
+IMAGES = Path(os.environ.get("XKR_IMAGES", Path.home() / ".xkr-station" / "images"))   # not in a synced folder
 
 
 def run(cmd, **kw):
@@ -148,10 +155,64 @@ def write_factory_test(conf_dir, station, burn_minutes):
     os.replace(tmp, Path(conf_dir) / "FACTORY_TEST")
 
 
+# ---------------------------------------------------------------- the newest published image
+def latest_image(board):
+    have = sorted(IMAGES.glob(f"xkr-node-{board}-*.img"), key=lambda p: p.stat().st_mtime)
+    try:
+        with urllib.request.urlopen(RELEASES, timeout=20) as r:
+            releases = json.load(r)
+        files = next(({x["name"]: x["browser_download_url"] for x in rel["assets"]}
+                      for rel in sorted(releases, key=lambda rel: rel["published_at"] or "", reverse=True)
+                      if rel["tag_name"].startswith("image-") and not rel["prerelease"] and not rel["draft"]
+                      and any(x["name"].startswith(f"xkr-node-{board}-") for x in rel["assets"])), {})
+        name = next((n for n in files if re.fullmatch(rf"xkr-node-{board}-[0-9A-Za-z.]+\.img\.xz", n)), None)
+        if not name:
+            sys.exit(f"no image for {board} is published yet: run the Image workflow on GitHub with publish, or use --image")
+        image = IMAGES / name[:-3]
+        if image.exists():
+            print(f"image: {image.name} (the newest, already here)")
+            return image
+        with urllib.request.urlopen(files[name + ".sha256"], timeout=20) as r:
+            want = r.read(200).decode().split()[0]
+        fetch_image(files[name], want, image)
+    except (OSError, KeyError, ValueError, EOFError, lzma.LZMAError) as e:
+        if not have:
+            sys.exit(f"could not get the image: {e}")
+        print(f"WARNING: could not get the newest image ({e}); using {have[-1].name}")
+        return have[-1]
+    for old in have:
+        old.unlink()
+    return image
+
+
+def fetch_image(url, want, image):
+    """Download and unpack in one go. It gets its real name only if the checksum is right."""
+    IMAGES.mkdir(parents=True, exist_ok=True)
+    part, sha, xz, got = image.with_suffix(".part"), hashlib.sha256(), lzma.LZMADecompressor(), 0
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, part.open("wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            while block := r.read(1 << 20):
+                sha.update(block)
+                got += len(block)
+                data = xz.decompress(block)
+                for i in range(0, len(data), 1 << 16):
+                    piece = data[i:i + (1 << 16)]
+                    f.write(piece) if piece.strip(b"\0") else f.seek(len(piece), 1)      # empty parts take no space
+                print(f"\rdownloading {image.name}: {got >> 20} of {total >> 20} MB ", end="", flush=True)
+            f.truncate(f.tell())
+        print()
+        if sha.hexdigest() != want or not xz.eof:
+            raise ValueError("the download is damaged: its checksum is wrong")
+        os.replace(part, image)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--image", required=True, type=Path)
+    ap.add_argument("--image", type=Path, help="an image file; without it: the newest published one")
     ap.add_argument("--board", required=True, choices=["pi5", "zero3"])
     ap.add_argument("--disk", action="append", default=[], help="disk4 (macOS) / sdb (Linux); repeatable")
     ap.add_argument("--verify", action="store_true", help="read every card back and compare (doubles the time)")
@@ -163,7 +224,7 @@ def main():
     if a.factory_test and not re.fullmatch(r"https?://[][A-Za-z0-9._:-]+/?", a.factory_test):
         sys.exit(f"--factory-test needs the station's address, like http://10.0.0.2:8100 (got {a.factory_test})")
 
-    image = a.image.resolve()
+    image = (a.image or latest_image(a.board)).resolve()
     if not image.is_file():
         sys.exit(f"no image at {image}")
     sumfile = Path(str(image) + ".sha256")

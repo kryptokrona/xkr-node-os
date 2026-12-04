@@ -170,6 +170,25 @@ check "  not for a failed unit, also by hand"  "$(pr a4 XKR-LLLLL1,XKR-LLLLL2)" 
 post event '{"unit":"XKR-LLLLL1","kind":"printed"}' >/dev/null
 nocheck "  printed: off the list"              "$(curl -fs "$S/cards")" '/unit/XKR-LLLLL1'
 
+# ---- the card writer's image: newest published one, downloaded once, checked
+rel() { head -c 3000000 /dev/urandom > "$T/i"; head -c 9000000 /dev/zero >> "$T/i"; mv "$T/i" "$T/xkr-node-zero3-$1.img"
+  (cd "$T"; xz -kf "xkr-node-zero3-$1.img"; sha256sum "xkr-node-zero3-$1.img.xz" > "xkr-node-zero3-$1.img.xz.sha256")
+  python3 -c 'import json,sys; v,t=sys.argv[1:]; n=[f"xkr-node-zero3-{v}.img.xz"+x for x in ("",".sha256")]
+print(json.dumps(dict(tag_name="image-"+v,published_at=v,prerelease=False,draft=False,assets=[dict(name=x,browser_download_url=f"file://{t}/{x}") for x in n])))' "$1" "$T"; }
+img() { XKR_RELEASES="file://$T/${1:-rel.json}" XKR_IMAGES="$T/images" python3 -c "import sys; sys.path.insert(0,'$HERE/producer'); sys.dont_write_bytecode=True
+import make_cards; print(make_cards.latest_image('zero3'))" 2>&1 | tr '\r' '\n'; }
+echo '[]' > "$T/rel.json"
+check "no image published"                     "$(img)" 'no image for zero3 is published yet'
+A1=$(rel 2026.01.01); echo "[$A1]" > "$T/rel.json"
+img >/dev/null; check "the image is downloaded whole" "$(cmp "$T/images/xkr-node-zero3-2026.01.01.img" "$T/xkr-node-zero3-2026.01.01.img" && echo same)" same
+check "  only once"                            "$(img)" 'already here'
+check "  used without internet"                "$(img none.json)" 'WARNING'
+A2=$(rel 2026.01.02); echo "[$A1,$A2]" > "$T/rel.json"; cp "$T/xkr-node-zero3-2026.01.01.img.xz" "$T/xkr-node-zero3-2026.01.02.img.xz"
+check "  a damaged one is refused"             "$(img)" 'checksum is wrong); using xkr-node-zero3-2026.01.01'
+(cd "$T"; xz -kf xkr-node-zero3-2026.01.02.img); img >/dev/null
+check "  a newer one replaces it"              "$(ls "$T/images")" 'xkr-node-zero3-2026.01.02.img'
+nocheck "  and the old one is gone"            "$(ls "$T/images")" '2026.01.01'
+
 # ---- records: permanent, backed up, changes show
 sleep 3
 V() { python3 -I "$HERE/producer/station.py" --verify --data "$1" 2>&1 || true; }
