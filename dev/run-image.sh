@@ -5,7 +5,7 @@
 #   dev/run-image.sh                          start it again (the chain and settings stay)
 #   dev/run-image.sh stop
 #
-# The panel is at https://localhost:8443 (this Mac only). memory.log gets a line a minute. Faster than
+# The panel is at https://localhost:8443 and p2pool's miner port at 3333 (this Mac only). memory.log gets a line a minute. Faster than
 # a real Nano: the processor and SD card are not imitated. Needs: brew install qemu e2fsprogs.
 set -euo pipefail
 W=${XKR_VM:-$HOME/xkr-test-node} MB=${XKR_VM_MB:-1024}
@@ -18,8 +18,8 @@ if [[ "${1:-}" == stop ]]; then
   for _ in $(seq 90); do running || { echo "stopped"; exit 0; }; sleep 1; done
   echo "it does not shut down; force it with: kill $(cat "$W/pid")" >&2; exit 1
 fi
-# does nothing if the relay is already there
-relay() { nc -z 127.0.0.1 8443 2>/dev/null || nohup python3 "$(dirname "$0")/vm-relay.py" "$(cat "$W/pid")" >"$W/relay.log" 2>&1 </dev/null & }
+# a second one finds the port taken and gives up
+relay() { nohup python3 "$(dirname "$0")/vm-relay.py" "$(cat "$W/pid")" >>"$W/relay.log" 2>&1 </dev/null & }
 running && { relay; echo "already running: https://localhost:8443"; exit 0; }
 
 if [[ -n "${1:-}" ]]; then
@@ -54,7 +54,7 @@ qemu-system-aarch64 -name xkr-test-node -M virt,gic-version=3 -accel hvf -cpu ho
   -chardev "file,id=c,path=$W/console.log" -device pci-serial,chardev=c \
   -chardev "file,id=m,path=$W/memory.log,append=on" -device pci-serial,chardev=m \
   -device qemu-xhci,id=x -drive "file=$W/disk.img,format=raw,if=none,id=d,discard=unmap" -device usb-storage,drive=d,bus=x.0 \
-  -netdev "user,id=n$(printf ',hostfwd=tcp:127.0.0.1:%s-:443' {18443..18450})" -device usb-net,netdev=n,bus=x.0 \
+  -netdev "user,id=n$(printf ',hostfwd=tcp:127.0.0.1:%s-:443' {18443..18450}),hostfwd=tcp:127.0.0.1:3333-:3333" -device usb-net,netdev=n,bus=x.0 \
   -monitor "unix:$W/monitor,server,nowait" -pidfile "$W/pid" -daemonize
 relay
 echo "started with $MB MB: https://localhost:8443 in about a minute"

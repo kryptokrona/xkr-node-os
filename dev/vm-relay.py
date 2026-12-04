@@ -32,7 +32,14 @@ async def client(r, w):
 
 
 async def main():
-    await asyncio.start_server(client, ["127.0.0.1", "::1"], 8443, backlog=128)
+    for attempt in range(10):           # the last machine's relay takes a moment to notice it is gone
+        try:
+            await asyncio.start_server(client, ["127.0.0.1", "::1"], 8443, backlog=128)
+            break
+        except OSError:
+            await asyncio.sleep(1)
+    else:
+        sys.exit("port 8443 is taken")
     while True:
         await asyncio.sleep(2)
         os.kill(int(sys.argv[1]), 0)        # the machine is gone: so are we
