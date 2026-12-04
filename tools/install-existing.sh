@@ -104,7 +104,7 @@ if [[ $UPGRADE == 1 ]]; then
   udevadm control --reload 2>/dev/null || true
   grep -qx 'etc/nftables.conf' <<<"$CHANGED" && systemctl reload-or-restart nftables.service
   grep -qx 'etc/avahi/services/xkr-node.service' <<<"$CHANGED" && systemctl try-reload-or-restart avahi-daemon.service
-  for u in $(sed -n 's|^etc/systemd/system/\([^/]*\.\(service\|timer\)\)$|\1|p' <<<"$CHANGED"); do
+  for u in $(sed -nE 's#^etc/systemd/system/([^/]*\.(service|timer))$#\1#p' <<<"$CHANGED"); do
     case "$u" in xkr-firstboot.service|xkr-update.service|xkr-health.service|xkr-miner-guard.service|xkr-panel.service) continue ;; esac
     systemctl is-active --quiet "$u" && { echo "  restart $u"; systemctl restart "$u"; }
   done

@@ -28,6 +28,15 @@ answer=$(curl -s --max-time 20 -w ' http=%{http_code}' "$RPC/status")
 if [[ "$answer" == *' http=200' || "$answer" == *'maintenance in progress'* ]]; then
   rm -f "$FAILS"
   echo "$since" > "$ANSWERED"
+  # Updates up to 2026.12.04 did not restart xkrd after changing its settings, so it could still pack its
+  # database, which other nodes drop it for. Once restarted it has the option, so this happens once.
+  pid=$(systemctl show xkrd -p MainPID --value)
+  running=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+  if [[ "$answer" == *' http=200' && "$running" == */xkrd\ * && "$running" != *--no-db-maintenance* \
+     && "$(systemctl show xkrd -p ExecStart --value)" == *--no-db-maintenance* ]]; then
+    log "xkrd still runs with its settings from before the update: restarting it"
+    systemctl restart xkrd
+  fi
   exit 0
 fi
 [[ "$(cat "$ANSWERED" 2>/dev/null)" == "$since" ]] || (( now - since > 10800000000 )) || { rm -f "$FAILS"; exit 0; }

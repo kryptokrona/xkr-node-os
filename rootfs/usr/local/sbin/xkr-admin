@@ -466,7 +466,7 @@ node_restart_changed() {   # reload systemd and the firewall; restart what the p
   grep -qx 'etc/nftables.conf' "$NODE_WORK/changed" && systemctl reload-or-restart nftables.service
   grep -qx 'etc/avahi/services/xkr-node.service' "$NODE_WORK/changed" && systemctl try-reload-or-restart avahi-daemon.service
   : > "$NODE_WORK/restarted"
-  for u in $(sed -n 's|^etc/systemd/system/\([^/]*\.\(service\|timer\)\)$|\1|p' "$NODE_WORK/changed"); do
+  for u in $(sed -nE 's#^etc/systemd/system/([^/]*\.(service|timer))$#\1#p' "$NODE_WORK/changed"); do
     case "$u" in xkr-firstboot.service|xkr-update.service|xkr-health.service|xkr-miner-guard.service|xkr-panel.service) continue ;; esac
     systemctl is-active --quiet "$u" && { systemctl restart "$u"; echo "$u" >> "$NODE_WORK/restarted"; }
   done
