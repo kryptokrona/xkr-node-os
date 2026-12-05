@@ -153,7 +153,7 @@ rootfs/            files copied into the image
   etc/nftables.conf, etc/sudoers.d/xkr-panel, etc/ssh/sshd_config.d, etc/avahi/services
   usr/local/sbin/      xkr-firstboot (first boot + RESET), xkr-admin (root helper), xkr-health (restarts a hung xkrd), xkr-miner-guard (pauses the miner), xkr-bootstrap (fetches the chain), xkr-factory-test (burn-in)
   usr/local/lib/xkr-node/panel/  server.py (Python stdlib only) + static/ (built from panel-ui/, committed)
-  usr/local/lib/xkr-node/led.py  WS2812B (NeoPixel): Adafruit PIO driver on the Pi 5, stdlib SPI on the Zero 3
+  usr/local/lib/xkr-node/led.py  NeoPixel LEDs, RGB (WS2812B) or RGBW (SK6812, Nano): Adafruit PIO driver on the Pi 5, stdlib SPI on the Zero 3
 build/pi5-led-requirements.txt   Adafruit Pi 5 NeoPixel driver, pinned by hash (installed in /opt/xkr-led)
 build/             build-image.sh (Linux), chroot-setup.sh, fetch-inputs.sh (pinned base image + xkr release), boot-test.sh (boots an image in QEMU)
 producer/          make-snapshot.sh, make_cards.py, unit_card.py (+ card.conf, assets/), station.py (factory test station), sign-release.sh, publish-update.sh, publish-node.sh (+ publish.conf)
@@ -251,7 +251,7 @@ Other keys, all optional: `SYNC_MINUTES=90`, `TEMP_MAX=85` (°C), `MIN_LINK=1000
 | burn | every core at 100 % for `BURN_MINUTES`; the hottest sensor reaches `TEMP_MAX` |
 | node after load | xkrd stopped answering or fell out of sync |
 
-- **LEDs:** while it runs they cycle red, green, blue and white, one second each; check every LED by eye. At the end: solid green = passed and the station has the report; slow green blink = passed but the station did not answer; fast red blink = failed.
+- **LEDs:** while it runs they cycle red, green, blue and white, one second each (on RGBW LEDs white is the separate white LED); check every LED by eye. At the end: solid green = passed and the station has the report; slow green blink = passed but the station did not answer; fast red blink = failed.
 - **Report:** `/var/lib/xkr-node/factory-report.json`, `factory-report.json` on XKRCONF (read it on any computer), and a POST to `STATION/api/report`. It has the unit id, board serial, MAC, versions and every check with its value.
 - **After a pass** the node forgets the test so the customer gets a real first start: settings, history, peers and node identity are removed, and so is the first-boot marker, so machine-id, SSH host keys and the TLS certificate are made new on the customer's first boot. `FACTORY_TEST` and `bootstrap.txt` are removed from XKRCONF and the journal is cleared. The synced chain stays. xkrd is stopped, so pulling the power is safe once the LEDs are green.
 - **After a fail** nothing is cleaned up and xkrd keeps running, so the unit can be looked at. Boot it again to repeat the test.

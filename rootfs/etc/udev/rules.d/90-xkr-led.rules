@@ -1,3 +1,3 @@
-# The LED daemon drives the WS2812B strip: SPI MOSI on the Zero 3, RP1 PIO on the Pi 5.
+# The LED daemon drives the NeoPixel LEDs (WS2812B or SK6812 RGBW): SPI MOSI on the Zero 3, RP1 PIO on the Pi 5.
 SUBSYSTEM=="spidev", GROUP="xkr-led", MODE="0660"
 SUBSYSTEM=="*-pio", GROUP="xkr-led", MODE="0660"

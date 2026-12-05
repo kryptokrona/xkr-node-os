@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""XKR Node underglow: drives the WS2812B (NeoPixel) strip. Two drivers, picked per board:
+"""XKR Node underglow: drives the NeoPixel LEDs (WS2812B, or SK6812 RGBW on the Nano's LED board).
+Two drivers, picked per board:
 
   spi      (Nano, Orange Pi Zero 3) standard library only. Each WS2812 bit becomes 3 SPI bits at
            2.4 MHz (1 -> 110, 0 -> 100), so the timing comes from the SPI hardware.
@@ -23,6 +24,10 @@ During the factory test (/run/xkr-factory-test.json), whatever the settings:
   red, fast blink                     failed
 
 Environment (board.env): XKR_LED_DRIVER=spi|pi5-pio  XKR_LED_COUNT=16  XKR_LED_ORDER=GRB
+  XKR_LED_ORDER=GRBW for RGBW LEDs (SK6812 RGBW): 4 bytes per LED, and the white part of every
+    colour goes to the white LED (warm white on the Nano board) instead of mixing red, green and blue.
+  XKR_LED_MAX=1.0 caps the brightness (0-1) for a power supply that cannot carry the full ring.
+    The timing (0.42 / 0.83 µs high) suits both chips; the 160 µs reset covers the SK6812's 80 µs.
   spi:     XKR_LED_SPI=/dev/spidev1.0
   pi5-pio: XKR_LED_GPIO=10 (header pin 19)
   XKR_LED_SPI=- prints the colours to the terminal instead (development).
@@ -43,7 +48,10 @@ DRIVER = os.environ.get("XKR_LED_DRIVER", "spi")
 SPI = os.environ.get("XKR_LED_SPI", "/dev/spidev0.0")
 GPIO = int(os.environ.get("XKR_LED_GPIO", "10"))
 COUNT = int(os.environ.get("XKR_LED_COUNT", "16"))
-ORDER = os.environ.get("XKR_LED_ORDER", "GRB")
+ORDER = os.environ.get("XKR_LED_ORDER", "GRB").upper()
+if sorted(ORDER) not in (sorted("RGB"), sorted("RGBW")):
+    sys.exit(f"xkr-led: XKR_LED_ORDER {ORDER!r} must be an order of RGB or RGBW")
+MAX = max(0.0, min(1.0, float(os.environ.get("XKR_LED_MAX", "1"))))
 RPC = os.environ.get("XKR_RPC", "http://127.0.0.1:11898")
 STATE = Path(os.environ.get("XKR_STATE_DIR", "/var/lib/xkr-node"))
 WORK = Path(os.environ.get("XKR_WORK", "/run/xkr-panel/work.json"))  # written by the panel once a minute
@@ -73,6 +81,21 @@ for v in range(256):
     _ENC.append(bits.to_bytes(3, "big"))
 
 
+def wire_bytes(pixels):
+    """(r, g, b) pixels -> bytes in the LEDs' order, capped at MAX. With a W channel the grey
+    part of a colour, min(r, g, b), moves to the white LED."""
+    out = bytearray()
+    for r, g, b in pixels:
+        r, g, b = (int(v * MAX) for v in (r, g, b))
+        w = 0
+        if "W" in ORDER:
+            w = min(r, g, b)
+            r, g, b = r - w, g - w, b - w
+        ch = {"R": r, "G": g, "B": b, "W": w}
+        out += bytes(ch[c] for c in ORDER)
+    return bytes(out)
+
+
 class Strip:
     def __init__(self):
         self.fd = None
@@ -98,19 +121,16 @@ class Strip:
     def show(self, pixels):
         if self.pio is not None:
             write, _, pin = self.pio
-            idx = {"R": 0, "G": 1, "B": 2}
-            write(pin, bytes(p[idx[ch]] for p in pixels for ch in ORDER))   # wire order, e.g. GRB
+            write(pin, wire_bytes(pixels))
             return
         if self.fd is None:
             line = "".join(f"\x1b[48;2;{r};{g};{b}m " for r, g, b in pixels)
             sys.stdout.write("\r" + line + "\x1b[0m")
             sys.stdout.flush()
             return
-        idx = {"R": 0, "G": 1, "B": 2}
         out = bytearray(RESET)
-        for p in pixels:
-            for ch in ORDER:
-                out += _ENC[p[idx[ch]]]
+        for v in wire_bytes(pixels):
+            out += _ENC[v]
         out += RESET
         os.write(self.fd, out)
 
