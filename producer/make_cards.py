@@ -99,25 +99,54 @@ def flash(name, image, results):
         results[name] = (f"write failed ({e.returncode})", time.time() - t0)
 
 
-def verify(name, image):
-    """Read the card back over the image's length and compare SHA-256 (catches fake cards)."""
-    size = image.stat().st_size
-    h_img, h_card = hashlib.sha256(), hashlib.sha256()
+def fat_ranges(image):
+    """Byte ranges of the image's FAT partitions (XKRCONF), from its MBR."""
     with image.open("rb") as f:
-        for chunk in iter(lambda: f.read(8 << 20), b""):
-            h_img.update(chunk)
+        mbr = f.read(512)
+    out = []
+    for i in range(4):
+        e = mbr[446 + 16 * i: 462 + 16 * i]
+        start, count = int.from_bytes(e[8:12], "little"), int.from_bytes(e[12:16], "little")
+        if e[4] in (0x01, 0x04, 0x06, 0x0B, 0x0C, 0x0E) and count:
+            out.append((start * 512, (start + count) * 512))
+    return out
+
+
+def verify(name, image):
+    """Read the card back over the image's length and compare it (catches fake cards).
+    The FAT partition (XKRCONF) is left out: macOS mounts it as soon as dd is done and writes
+    its own files there, and the unit id goes on it next anyway."""
+    size, skip = image.stat().st_size, fat_ranges(image)
+    unmount(name)
     p = subprocess.Popen(["sudo", "dd", f"if={raw_path(name)}", f"bs={'4m' if MAC else '4M'}",
                           f"count={(size + (4 << 20) - 1) // (4 << 20)}"], stdout=subprocess.PIPE)
-    left = size
-    while left > 0:
-        chunk = p.stdout.read(min(8 << 20, left))
-        if not chunk:
-            break
-        h_card.update(chunk)
-        left -= len(chunk)
+    pos, ok = 0, True
+    with image.open("rb") as f:
+        while pos < size:
+            want = min(8 << 20, size - pos)
+            a, b = f.read(want), p.stdout.read(want)
+            while len(b) < len(a):                      # pipes hand out partial reads
+                more = p.stdout.read(len(a) - len(b))
+                if not more:
+                    break
+                b += more
+            if len(b) < len(a):
+                ok = False
+                break
+            if a != b:
+                a, b = bytearray(a), bytearray(b)
+                for lo, hi in skip:                     # blank the FAT partition in both
+                    lo, hi = max(lo, pos) - pos, min(hi, pos + want) - pos
+                    if lo < hi:
+                        a[lo:hi] = b[lo:hi] = bytes(hi - lo)
+                if a != b:
+                    ok = False
+                    break
+            pos += want
     p.stdout.close()
+    p.kill() if not ok else None
     p.wait()
-    return left == 0 and h_img.digest() == h_card.digest()
+    return ok
 
 
 def mount_conf(name):
