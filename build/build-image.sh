@@ -7,6 +7,7 @@
 #        [--snapshot snapshot/]          (from producer/make-snapshot.sh: chain.redb + snapshot.json)
 #        [--bootstrap-url http://…/]    (no --snapshot: where first boot fetches the chain)
 #        [--update-key update-pub.pem] [--version 2026.11.1] [--out out/]
+#        [--uboot-deb uboot.deb]         (needed when boards/<board>.env pins UBOOT_DEB)
 # Without --snapshot the image is small (no chain; GitHub can build it): at first boot
 # xkr-bootstrap fetches the chain from --bootstrap-url or from bootstrap.txt on XKRCONF (the
 # factory station), checks it, and otherwise xkrd syncs from the network.
@@ -25,13 +26,14 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-BOARD="" BASE="" XKR="" SUMS="" SNAP="" UPKEY="" BOOTURL="" OUT="$HERE/out" VERSION=$(date +%Y.%m.%d)
+BOARD="" BASE="" XKR="" SUMS="" SNAP="" UPKEY="" BOOTURL="" UBOOT_FILE="" OUT="$HERE/out" VERSION=$(date +%Y.%m.%d)
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --board) BOARD=$2; shift 2 ;;      --base) BASE=$2; shift 2 ;;
     --xkr) XKR=$2; shift 2 ;;          --sums) SUMS=$2; shift 2 ;;
     --snapshot) SNAP=$2; shift 2 ;;    --update-key) UPKEY=$2; shift 2 ;;
     --bootstrap-url) BOOTURL=$2; shift 2 ;;
+    --uboot-deb) UBOOT_FILE=$2; shift 2 ;;
     --version) VERSION=$2; shift 2 ;;  --out) OUT=$2; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -45,6 +47,7 @@ step() { echo; echo "== $*"; }
 [[ -z "$BOOTURL" || "$BOOTURL" =~ ^https?:// ]] || die "--bootstrap-url must be an http(s) address"
 # shellcheck source=/dev/null
 . "$HERE/boards/$BOARD.env"
+[[ -z "${UBOOT_DEB:-}" || -f "$UBOOT_FILE" ]] || die "boards/$BOARD.env pins a bootloader: give --uboot-deb (build/fetch-inputs.sh downloads it)"
 
 MNT=$(mktemp -d /tmp/xkr-img.XXXXXX)
 LOOP=""
@@ -86,6 +89,18 @@ case "$BASE" in
   *.gz)  gzip -dc "$BASE" > "$IMG" ;;
   *)     cp --sparse=always "$BASE" "$IMG" ;;
 esac
+
+if [[ -n "${UBOOT_DEB:-}" ]]; then
+  step "bootloader: $(basename "$UBOOT_DEB")"
+  echo "$UBOOT_DEB_SHA256  $UBOOT_FILE" | sha256sum -c --quiet || die "$UBOOT_FILE does not match UBOOT_DEB_SHA256"
+  UB=$(mktemp -d)
+  dpkg-deb -x "$UBOOT_FILE" "$UB"
+  echo "$UBOOT_BIN_SHA256  $UB/$UBOOT_BIN" | sha256sum -c --quiet || die "$UBOOT_BIN in the package does not match UBOOT_BIN_SHA256"
+  FIRST=$(sfdisk -J "$IMG" | python3 -c "import json,sys;print(min(p['start'] for p in json.load(sys.stdin)['partitiontable']['partitions']))")
+  (( 8192 + $(stat -c %s "$UB/$UBOOT_BIN") <= FIRST * 512 )) || die "the bootloader does not fit before the first partition"
+  dd if="$UB/$UBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc status=none   # Allwinner: SPL at 8 KiB
+  rm -rf "$UB"
+fi
 
 # ------------------------------------------------------------------ partitions
 step "partitioning"

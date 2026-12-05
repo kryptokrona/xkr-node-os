@@ -195,8 +195,9 @@ Do steps 1–3 on a Linux ARM64 machine. A Pi 5 with a USB SSD is ideal: it buil
    It stops the node, compacts the database, runs `db verify-state` against the built-in state hashes and copies only `chain.redb`. It records height and SHA-256 in `snapshot.json`.
 3. **Image** (one per board and release):
    ```bash
-   sudo build/build-image.sh --board zero3 --base Armbian_…_Orangepizero3_trixie_current_minimal.img.xz --xkr xkr-1.0.0-alpha-aarch64-unknown-linux-gnu.tar.gz --sums SHA256SUMS --snapshot snapshot --update-key update-pub.pem
+   sudo build/build-image.sh --board zero3 --base Armbian_…_Orangepizero3_trixie_current_minimal.img.xz --xkr xkr-1.0.0-alpha-aarch64-unknown-linux-gnu.tar.gz --sums SHA256SUMS --uboot-deb uboot.deb --snapshot snapshot --update-key update-pub.pem
    ```
+   `build/fetch-inputs.sh zero3 1.0.0-alpha in/` downloads the pinned base image, the xkr release and the Nano's bootloader package.
    The xkr archive is checked against the release `SHA256SUMS` and against its own internal checksums.
 
    **Or an image without the chain** (small, quick to write, buildable anywhere): leave out `--snapshot`. The node then fetches the chain on first start (see *Chain bootstrap* below). `--bootstrap-url https://…/snapshot` sets the image's default source.
@@ -220,6 +221,7 @@ Use high-endurance A2 cards (Samsung PRO Endurance, SanDisk High Endurance).
 Actions > **Image** > Run workflow builds the Nano's image without the chain on a native ARM64 runner, boots it in QEMU and keeps it as a build artifact for 7 days. With *publish* ticked it also becomes the release `image-<version>`, after the same approval as an update.
 
 - The base image is pinned in `boards/zero3.env` (`BASE_IMAGE`, `BASE_SHA256`). Armbian removes old community builds, so when the download fails, pin a newer one and test it on hardware.
+- The Nano's bootloader is pinned separately (`UBOOT_DEB`, with checksums of the package and of the file): the U-Boot in Armbian's Nov 20 nightly does not start on a real Zero 3 (no LED, no kernel). The build writes a working build of the same U-Boot (DietPi's package) at 8 KiB, over the base image's. Board packages are held, so an update can't bring the old one back. When you pin a newer base image, boot it on a Zero 3 without this override first; drop `UBOOT_DEB` once Armbian's own works.
 - `build/boot-test.sh` boots a copy of the image with a generic Ubuntu kernel. It checks the partitions growing, first boot, the services, the firewall, that SSH and mining are off and no account has a password, that the system's files belong to root and no console logs in by itself. Then it sets a password in the panel, changes settings and shuts down from the panel.
 - It does **not** test the board's own bootloader, kernel, device tree or LEDs: QEMU has no Orange Pi. Boot every new base image on a real board before shipping it.
 
