@@ -177,10 +177,11 @@ def mount_conf(name):
     return mnt, lambda: (subprocess.run(["sudo", "umount", mnt]), subprocess.run(["sudo", "eject", f"/dev/{name}"]))
 
 
-def write_factory_test(conf_dir, station, burn_minutes):
+def write_factory_test(conf_dir, station, burn_minutes, temp_max=None):
     """FACTORY_TEST on XKRCONF (see rootfs/usr/local/sbin/xkr-factory-test)."""
     tmp = Path(conf_dir) / "FACTORY_TEST.tmp"
-    tmp.write_text(f"STATION={station}\r\nBURN_MINUTES={int(burn_minutes)}\r\n")
+    tmp.write_text(f"STATION={station}\r\nBURN_MINUTES={int(burn_minutes)}\r\n"
+                   + (f"TEMP_MAX={int(temp_max)}\r\n" if temp_max else ""))
     os.replace(tmp, Path(conf_dir) / "FACTORY_TEST")
 
 
@@ -249,6 +250,7 @@ def main():
     ap.add_argument("--factory-test", metavar="STATION_URL",
                     help="burn-in test on first boot against this station, e.g. http://10.0.0.2:8100")
     ap.add_argument("--burn-minutes", type=int, default=60, help="with --factory-test")
+    ap.add_argument("--temp-max", type=int, help="with --factory-test: hottest allowed °C (the test's default is 85)")
     a = ap.parse_args()
     if a.factory_test and not re.fullmatch(r"https?://[][A-Za-z0-9._:-]+/?", a.factory_test):
         sys.exit(f"--factory-test needs the station's address, like http://10.0.0.2:8100 (got {a.factory_test})")
@@ -302,7 +304,7 @@ def main():
             mnt, done = mount_conf(n)
             unit, card = unit_card.make(mnt, a.board, image_version, a.out)
             if a.factory_test:
-                write_factory_test(mnt, a.factory_test.rstrip("/"), a.burn_minutes)
+                write_factory_test(mnt, a.factory_test.rstrip("/"), a.burn_minutes, a.temp_max)
             subprocess.run(["sync"])
             done()
             print(f"[{n}] {unit}  ({secs / 60:.1f} min)  box card {card}"
