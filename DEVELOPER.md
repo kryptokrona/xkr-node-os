@@ -256,7 +256,8 @@ Other keys, all optional: `SYNC_MINUTES=90`, `TEMP_MAX=85` (°C), `MIN_LINK=1000
 - **LEDs:** while it runs they cycle red, green, blue and white, one second each (on RGBW LEDs white is the separate white LED); check every LED by eye. At the end: solid green = passed and the station has the report; slow green blink = passed but the station did not answer; fast red blink = failed.
 - **Report:** `/var/lib/xkr-node/factory-report.json`, `factory-report.json` on XKRCONF (read it on any computer), and a POST to `STATION/api/report`. It has the unit id, board serial, MAC, versions and every check with its value.
 - **After a pass** the node forgets the test so the customer gets a real first start: settings, history, peers and node identity are removed, and so is the first-boot marker, so machine-id, SSH host keys and the TLS certificate are made new on the customer's first boot. `FACTORY_TEST` and `bootstrap.txt` are removed from XKRCONF and the journal is cleared. The synced chain stays. xkrd is stopped, so pulling the power is safe once the LEDs are green.
-- **After a fail** nothing is cleaned up and xkrd keeps running, so the unit can be looked at. Boot it again to repeat the test.
+- **After a fail** nothing is cleaned up, but xkrd is stopped cleanly. To test again, pull the power and plug it back in: a running xkrd stopped that way would check its whole database on the next start, which takes about an hour on a Zero 3.
+- While xkrd does not answer (starting, or checking its database after an unclean stop), the test keeps reporting what it is doing, and the station shows it ("node checking its database, 40 %").
 - During the test the node sends its progress to the station (step, temperature, minutes left) about every 10 seconds.
 - `dev/factory-test.sh` tests it on any Linux machine with a made-up `/sys`, a stand-in xkrd and station, and stand-ins for memtester, vcgencmd and systemctl (CI runs it).
 

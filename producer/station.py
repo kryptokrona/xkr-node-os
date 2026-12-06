@@ -411,6 +411,7 @@ def units():
                 "shipped": u["shipped"], "reports": n, "step": prog.get("step") if testing else None,
                 "temp": prog.get("temp") if testing else None, "burn_left": prog.get("burn_left") if testing else None,
                 "height": prog.get("height") if testing else None, "network_height": prog.get("network_height") if testing else None,
+                "node": prog.get("node") if testing else None,
                 "result": last["result"] if last else None, "failed": rep.get("failed") or [],
                 "unusual": [] if testing or u["shipped"] else warnings(c, u["unit"], odd, rep),
                 "replaced": gone.get(u["unit"]),
@@ -494,12 +495,14 @@ def front():
          f'<p class="bad">No snapshot in {esc(A.snapshot)}: nodes cannot download the chain.</p>')
     rows = []
     for u in us:
-        if u["state"] == "testing":
+        if u["state"] in ("testing", "silent"):   # silent: what it last said, not the last run's result
             what = esc(u["step"] or "")
             if u["step"] == "burn" and u["burn_left"] is not None:
                 what += f' · {int(u["burn_left"]) // 60} min left'
             if u["step"] == "sync" and u["height"] and u["network_height"]:
                 what += f' · {esc(u["height"])} of {esc(u["network_height"])}'
+            if u.get("node"):
+                what += f' · node {esc(u["node"])}'
             if u["temp"] is not None:
                 what += f' · {esc(u["temp"])} °C'
         elif u["failed"]:
@@ -947,10 +950,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(unit, str) or not UNIT_RE.fullmatch(unit):
                 return self.json(400, {"error": "no valid unit"})
             keep = {k: d[k] for k in ("phase", "step", "started", "temp", "temp_max", "burn_left", "height",
-                                      "network_height", "reported", "failed") if k in d}
+                                      "network_height", "reported", "failed", "node") if k in d}
             for k in keep:                              # numbers are numbers, the rest short texts
                 keep[k] = (int(keep[k]) if isinstance(keep[k], (int, float)) and abs(keep[k]) < 1e12 else
-                           None if k not in ("phase", "step", "failed") else str(keep[k])[:200])
+                           None if k not in ("phase", "step", "failed", "node") else str(keep[k])[:200])
             with DB_LOCK, db() as c:
                 gone = is_shipped(c, unit)
                 if not gone:

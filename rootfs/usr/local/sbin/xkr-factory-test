@@ -20,7 +20,9 @@
 # The report: /var/lib/xkr-node/factory-report.json, factory-report.json on XKRCONF, and the
 # station. After a pass the node forgets the test: settings, history, peers, machine identity,
 # SSH host keys and TLS certificate go (first boot runs again at the customer), and so do
-# FACTORY_TEST and bootstrap.txt. The synced chain stays. After a fail nothing is cleaned up.
+# FACTORY_TEST and bootstrap.txt. The synced chain stays. After a fail nothing is cleaned up, but
+# xkrd is stopped: the unit is restarted by pulling the power, and a running xkrd would then
+# check its whole database on the next start (an hour on a Zero 3).
 set -uo pipefail
 CONFF=${XKR_FACTORY_CONF:-/run/xkr-factory-test.conf}
 STATEF=${XKR_FACTORY_STATE:-/run/xkr-factory-test.json}
@@ -87,6 +89,18 @@ ping() {
 }
 step() { state "step=$1"; log "---- $1"; ping; }
 rpc_status() { curl -fsS --max-time 10 "$RPC/status" 2>/dev/null; }
+# what xkrd is busy with while it does not answer, from its log: "checking its database, 40 %"
+node_work() { $JOURNALCTL -u xkrd -o cat --no-pager -n 400 2>/dev/null | python3 -I -c '
+import json, re, sys
+w = "starting"
+for line in sys.stdin:
+    try: f = json.loads(line)
+    except ValueError: continue
+    f = f.get("fields", f); msg, st = str(f.get("message", "")), str(f.get("status", ""))
+    if st.startswith("checking the database"):
+        p = re.search(r"~(\d+) % read", st); w = "checking its database" + (f", {p[1]} %" if p else "")
+    elif msg == "starting xkrd" or msg == "xkrd running": w = "starting"
+print(w)'; }
 # durations use the time since boot: the board has no clock battery, and the network time
 # sync can move the wall clock by hours in the middle of a step
 up() { local u; read -r u _ < /proc/uptime; echo "${u%%.*}"; }
@@ -200,9 +214,10 @@ step sync
 deadline=$(( $(up) + SYNC_MINUTES * MIN )); t0=$(up); synced=0 s=""
 while (( $(up) <= deadline )); do
   s=$(rpc_status)
-  if [[ -n "$s" ]]; then
+  if [[ -z "$s" ]]; then state "node=$(node_work)"; ping       # keep calling in, and say why
+  else
     [[ $(jget state.mismatch <<<"$s") == true ]] && break
-    state "height=$(jget height <<<"$s")" "network_height=$(jget network_height <<<"$s")"; ping
+    state "node=" "height=$(jget height <<<"$s")" "network_height=$(jget network_height <<<"$s")"; ping
     if [[ $(jget synced <<<"$s") == true && $(jget peers.total <<<"$s") -gt 0 ]]; then synced=1; break; fi
   fi
   sleep $(( MIN >= 6 ? 10 : 1 ))
@@ -296,7 +311,9 @@ state "reported=$reported" "result=$RESULT"
 
 if [[ $RESULT == fail ]]; then
   state "phase=fail" "failed=$(awk -F'\t' '$2=="fail"{printf "%s%s", s, $1; s=","}' "$RES")"
-  log "failed: left as it is for a look (xkrd keeps running; the report says what failed)"
+  # stopped cleanly, so pulling the power to test again does not make xkrd check its whole database
+  $SYSTEMCTL stop xkrd.service 2>/dev/null
+  log "failed: left as it is for a look (xkrd stopped, so the power can be pulled; the report says what failed)"
   exit 0
 fi
 
