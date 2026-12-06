@@ -1,0 +1,17 @@
+// Armbian's spidev1_0 overlay turns SPI1 on but gives it no pins on the Zero 3, so nothing
+// reaches the header. This muxes PH6 (CLK), PH7 (MOSI, header pin 19, LED data), PH8 (MISO)
+// and PH5 (CS0) to SPI1.
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "xunlong,orangepi-zero3", "allwinner,sun50i-h618";
+
+	fragment@0 {
+		target = <&spi1>;
+		__overlay__ {
+			pinctrl-names = "default";
+			pinctrl-0 = <&spi1_pins>, <&spi1_cs0_pin>;
+		};
+	};
+};

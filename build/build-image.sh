@@ -171,6 +171,15 @@ case "$BASE_KIND" in
       if grep -q '^overlays=' "$ENVF"; then sed -i "s/^overlays=.*/overlays=$XKR_ARMBIAN_OVERLAYS/" "$ENVF"
       else echo "overlays=$XKR_ARMBIAN_OVERLAYS" >> "$ENVF"; fi
     fi
+    # our own overlays (boards/overlays/NAME.dts), compiled here and loaded from /boot/overlay-user
+    if [[ -n "${XKR_ARMBIAN_USER_OVERLAYS:-}" ]]; then
+      command -v dtc >/dev/null || die "dtc is missing (apt install device-tree-compiler)"
+      install -d "$MNT/boot/overlay-user"
+      for o in $XKR_ARMBIAN_USER_OVERLAYS; do
+        dtc -@ -q -I dts -O dtb -o "$MNT/boot/overlay-user/$o.dtbo" "$HERE/boards/overlays/$o.dts"
+      done
+      sed -i '/^user_overlays=/d' "$ENVF"; echo "user_overlays=$XKR_ARMBIAN_USER_OVERLAYS" >> "$ENVF"
+    fi
     ;;
 esac
 

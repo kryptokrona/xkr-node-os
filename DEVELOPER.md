@@ -311,7 +311,7 @@ Licence: the components and theme come from the xkr repo, which is GPL-3.0, so t
 ## Not tested yet (needs real hardware or Linux)
 - The chain bootstrap and the factory test as systemd services on a real card (run as root, XKRCONF mounted, a real 20 GB chain from the station, several nodes at once). The scripts and the station pass their tests on the Pi and in CI with stand-ins, and the real factory test has reported to the real station.
 - The Nano's image is built and booted in QEMU only: its bootloader, kernel, device tree, Wi-Fi and LEDs need a real board. The Pi 5 image hasn't been built yet.
-- Zero 3 SPI: the `spidev1_0` Armbian overlay name, and that `/dev/spidev1.0` appears.
+- Zero 3 LEDs on a real ring. Checked on a bare board: `/dev/spidev1.0` appears, our `xkr-zero3-spi1` overlay muxes PH5–PH8 to SPI1 (Armbian's `spidev1_0` alone leaves the pins unclaimed), and led.py writes its frames at 3 MHz. The light itself, and the 74AHCT1G125 on the ring, still need a look.
 - Pi 5 LEDs: Adafruit's NeoPixel driver on the RP1 PIO (GPIO10, header pin 19, the same wire as before). It needs `/dev/pio0`, which comes with current Pi 5 firmware and kernel. The driver is 1.0.0rc2, a release candidate. A 3.3 V data line into 5 V WS2812B usually works; a 74AHCT125 level shifter makes it certain.
 - xkrd's `--private` invite log lines are parsed from `--log-json` output (`fields.invite`). Check against a real run, since there is no RPC for the invite yet.
 - On the Zero 3 (1 GB), p2pool is off (`XKR_P2POOL=0`), and without p2pool Hugin relay rewards don't reach the payout address. Measure memory on hardware before turning p2pool on.

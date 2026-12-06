@@ -2,8 +2,9 @@
 """XKR Node underglow: drives the NeoPixel LEDs (WS2812B, or SK6812 RGBW on the Nano's LED board).
 Two drivers, picked per board:
 
-  spi      (Nano, Orange Pi Zero 3) standard library only. Each WS2812 bit becomes 3 SPI bits at
-           2.4 MHz (1 -> 110, 0 -> 100), so the timing comes from the SPI hardware.
+  spi      (Nano, Orange Pi Zero 3) standard library only. Only MOSI is wired: each LED bit becomes 4
+           SPI bits at 3 MHz (1 -> 1100, 0 -> 1000), so the timing comes from the SPI hardware.
+           3 MHz is 24 MHz / 8, exact on the Zero 3's SPI1 clock.
   pi5-pio  (Raspberry Pi 5) Adafruit's Pi 5 NeoPixel driver: the RP1 chip's PIO clocks the
            bits out with exact timing on any GPIO. Package Adafruit-Blinka-Raspberry-Pi5-Neopixel,
            installed in /opt/xkr-led (see build/chroot-setup.sh); it needs /dev/pio0.
@@ -27,7 +28,8 @@ Environment (board.env): XKR_LED_DRIVER=spi|pi5-pio  XKR_LED_COUNT=16  XKR_LED_O
   XKR_LED_ORDER=GRBW for RGBW LEDs (SK6812 RGBW): 4 bytes per LED, and the white part of every
     colour goes to the white LED (warm white on the Nano board) instead of mixing red, green and blue.
   XKR_LED_MAX=1.0 caps the brightness (0-1) for a power supply that cannot carry the full ring.
-    The timing (0.42 / 0.83 µs high) suits both chips; the 160 µs reset covers the SK6812's 80 µs.
+    The timing (0.33 / 0.67 µs high, 1.33 µs a bit) is inside both the SK6812 and the WS2812B
+    datasheets; the 128 µs reset covers the SK6812's 80 µs.
   spi:     XKR_LED_SPI=/dev/spidev1.0
   pi5-pio: XKR_LED_GPIO=10 (header pin 19)
   XKR_LED_SPI=- prints the colours to the terminal instead (development).
@@ -56,7 +58,7 @@ RPC = os.environ.get("XKR_RPC", "http://127.0.0.1:11898")
 STATE = Path(os.environ.get("XKR_STATE_DIR", "/var/lib/xkr-node"))
 WORK = Path(os.environ.get("XKR_WORK", "/run/xkr-panel/work.json"))  # written by the panel once a minute
 FACTORY = Path(os.environ.get("XKR_FACTORY_STATE", "/run/xkr-factory-test.json"))
-HZ = 2_400_000
+HZ = 3_000_000
 FPS = 30
 RESET = bytes(48)  # >50 µs low before and after a frame
 
@@ -73,12 +75,12 @@ SPI_IOC_WR_MODE = 0x40016B01
 SPI_IOC_WR_BITS_PER_WORD = 0x40016B03
 SPI_IOC_WR_MAX_SPEED_HZ = 0x40046B04
 
-_ENC = []  # byte value -> 3 SPI bytes
+_ENC = []  # byte value -> 4 SPI bytes
 for v in range(256):
     bits = 0
     for i in range(7, -1, -1):
-        bits = (bits << 3) | (0b110 if v >> i & 1 else 0b100)
-    _ENC.append(bits.to_bytes(3, "big"))
+        bits = (bits << 4) | (0b1100 if v >> i & 1 else 0b1000)
+    _ENC.append(bits.to_bytes(4, "big"))
 
 
 def wire_bytes(pixels):
