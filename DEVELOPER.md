@@ -34,7 +34,7 @@ The panel then shows sync status, peers, temperature and storage. It can:
   | 3333 | p2pool stratum, for miners |
   | 37889 | p2pool sidechain |
 
-  An optional "Public name" (dynamic DNS) is added as `--rpc-allowed-host`, because xkrd checks the `Host` header; plain IP addresses always work. Private mode keeps RPC on 127.0.0.1 and uses the invite instead. p2pool has its own switch, which defaults to on for the Pi 5 and off for the 1 GB Zero 3.
+  An optional "Public name" (dynamic DNS) is added as `--rpc-allowed-host`, because xkrd checks the `Host` header; plain IP addresses always work. Private mode keeps RPC on 127.0.0.1 and uses the invite instead. p2pool has its own switch, which defaults to on for both boards.
 - **Locked accounts.** Every Linux account is password-locked. SSH is off and key-only, for user `xkr-admin`.
 - **Nothing shared between units.** Machine-id, SSH host keys, TLS certificate and node identity are created on first boot. The chain snapshot carries only `chain.redb`.
 - **Least privilege.** xkrd runs as `xkr` under strict systemd sandboxing, with RPC on 127.0.0.1 in private mode. The panel runs as `xkr-panel` and reaches root only through `xkr-admin`, a fixed list of commands that checks every input again.
@@ -68,7 +68,7 @@ Off by default. The owner turns it on in Settings → Mining. It mines only into
   - the miner can only reach localhost
 - **Status:** the guard writes `/run/xkr-miner.state`: state, reason, temperature, and the miner's own hashrate and accepted/rejected shares from its status line. It shows an error when a running miner stops reporting for 45 s. xkrd's `/status` totals (`stratum_hashrate`, `stratum_miners`) count every miner on the stratum, and a public node opens the stratum to the network, so they are not used for this board's figures. Only p2pool-chain shares (`shares_found`) come from xkrd, labelled as the node's (all its miners' on a public node). The panel shows them in Settings and on the Node page.
 - **Earnings:** a Cortex-A53 earns very little. The panel says so, and presents mining as supporting the network rather than income.
-- **On the Nano:** p2pool is off by default, so turning on mining also means turning on p2pool. Measured on a 4 GB Zero 3 (2026-12-06): with p2pool on, xkrd stays near 100 MB, and about 200 MB while a wallet resyncs 40 000 blocks; the whole board peaked at 370 MB.
+- **On the Nano:** p2pool is on by default, as on the Pi 5. Measured on a 4 GB Zero 3 (2026-12-06): with p2pool on, xkrd stays near 100 MB, and about 200 MB while a wallet resyncs 40 000 blocks; the whole board peaked at 370 MB.
 - **Factory reset:** this turns mining off.
 
 ## Updates

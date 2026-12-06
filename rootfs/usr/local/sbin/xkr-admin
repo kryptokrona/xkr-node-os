@@ -45,7 +45,7 @@ apply_settings() {
     pubname=$(json_get "$s" public_name "")
     p2pool=$(json_get "$s" p2pool default)
   fi
-  # p2pool: the panel switch, else the board default (off on 1 GB boards)
+  # p2pool: the panel switch, else the board default (XKR_P2POOL in board.env)
   if [[ "$p2pool" == default ]]; then [[ "${XKR_P2POOL:-0}" == 1 ]] && p2pool=true || p2pool=false; fi
   [[ "$mode" == public || "$mode" == private ]] || die "bad mode"
   [[ -z "$payout" || "$payout" =~ ^(SEKR|Xkr)[1-9A-HJ-NP-Za-km-z]{80,110}$ ]] || die "bad address"
