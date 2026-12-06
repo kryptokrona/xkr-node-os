@@ -202,6 +202,15 @@ def admin(*args, timeout=60):
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
+def ssh_info():
+    """Whether SSH is on and which key it lets in (xkr-admin reads the root-owned parts)."""
+    ok, out = admin("ssh-status", timeout=10)
+    try:
+        return json.loads(out.splitlines()[-1]) if ok else {"error": out}
+    except (ValueError, IndexError):
+        return {"error": out or "no answer"}
+
+
 def update_info():
     """Cached update state (xkr-admin writes it on every check, nightly and on "Check now"),
     plus whether an OS update is waiting for a reboot. Never runs a check itself."""
@@ -668,6 +677,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, {"lines": recent_log()})
         if path == "/api/update":
             return self._send(200, update_info())
+        if path == "/api/ssh":
+            return self._send(200, ssh_info())
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -839,7 +850,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ok, out = admin("ssh-enable", key)
             else:
                 ok, out = admin("ssh-disable")
-            return self._send(200 if ok else 502, {"ok": ok, "output": out})
+            return self._send(200 if ok else 502, {"ok": ok, "output": out, "ssh": ssh_info()})
         if a == "factory-reset":
             auth = _read_json("auth.json") or {}
             if not _check_hash(str(body.get("password", "")), auth.get("password")):

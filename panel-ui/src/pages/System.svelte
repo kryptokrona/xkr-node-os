@@ -12,7 +12,7 @@
 	import Field from '$lib/components/Field.svelte';
 	import Section from '$lib/components/Section.svelte';
 	import Confirm from '$lib/components/Confirm.svelte';
-	import { api, ApiError, type UpdateInfo } from '$lib/api.js';
+	import { api, ApiError, type UpdateInfo, type SshInfo } from '$lib/api.js';
 	import { live } from '$lib/live.svelte.js';
 	import { ago } from '$lib/format.js';
 	import { XKR_SOURCE, NODE_OS_SOURCE, LICENSE_URL } from '$lib/about.js';
@@ -23,6 +23,11 @@
 	let autoUpdate = $state<boolean | null>(null);
 	let pw = $state({ old: '', new: '' });
 	let sshKey = $state('');
+	let sshInfo = $state<SshInfo | null>(null);
+	let sshReplace = $state(false);
+	let sshBusy = $state(false);
+	const sshHasKey = $derived(!!sshInfo?.keys);
+	const sshCmd = $derived(`ssh xkr-admin@${location.hostname}`);
 	let resetPw = $state('');
 
 	// a restart in the middle of a check begins it again
@@ -71,6 +76,7 @@
 	}
 
 	onMount(async () => {
+		api.ssh().then((r) => (sshInfo = r), () => (sshInfo = { error: 'could not read' }));
 		try {
 			up = await api.update();
 		} catch {
@@ -131,12 +137,17 @@
 		}
 	}
 	async function ssh(enable: boolean) {
+		sshBusy = true;
 		try {
-			await api.action('ssh', enable ? { enable, key: sshKey.trim() } : { enable });
+			const r = (await api.action('ssh', enable ? { enable, key: sshKey.trim() } : { enable })) as { ssh?: SshInfo };
 			sshKey = '';
-			toast.success(enable ? `SSH is on: ssh xkr-admin@${location.hostname}` : 'SSH is off');
+			sshReplace = false;
+			sshInfo = r.ssh ?? (await api.ssh());
+			toast.success(enable ? 'SSH is on' : 'SSH is off');
 		} catch (e) {
 			err(e);
+		} finally {
+			sshBusy = false;
 		}
 	}
 	async function reset() {
@@ -224,10 +235,45 @@
 		</Section>
 		<Section title="SSH access" description="Off by default. Key login only, as user xkr-admin.">
 			<div class="border-border flex flex-col gap-3 rounded-xl border p-4">
-				<Textarea rows={2} placeholder="ssh-ed25519 AAAA… you@laptop" bind:value={sshKey} class="font-mono text-xs" spellcheck="false" />
+				{#if !sshInfo}
+					<p class="text-muted-foreground text-sm">Reading…</p>
+				{:else if sshInfo.error}
+					<p class="text-muted-foreground text-sm">Could not read the SSH state: {sshInfo.error}</p>
+				{:else}
+					<div class="flex flex-wrap items-center gap-2">
+						<Badge variant={sshInfo.on ? 'default' : 'outline'}>{sshInfo.on ? 'On' : 'Off'}</Badge>
+						{#if sshInfo.on && sshHasKey}
+							<code class="bg-muted rounded px-1.5 py-0.5 text-xs select-all">{sshCmd}</code>
+						{:else if sshInfo.on}
+							<span class="text-muted-foreground text-sm">The SSH server is on, but no key is set here.</span>
+						{/if}
+					</div>
+					{#if sshHasKey}
+						<div class="text-sm">
+							<div>
+								<span class="text-muted-foreground">Key:</span>
+								{sshInfo.name || 'no name'}
+								<span class="text-muted-foreground">({sshInfo.type?.replace(/^ssh-|-sha2-nistp256$/g, '')})</span>
+							</div>
+							{#if sshInfo.fingerprint}
+								<div class="text-muted-foreground font-mono text-xs break-all">{sshInfo.fingerprint}</div>
+							{/if}
+						</div>
+					{/if}
+				{/if}
+				{#if sshInfo && !sshInfo.error && (!sshHasKey || sshReplace)}
+					<Textarea rows={2} placeholder="ssh-ed25519 AAAA… you@laptop" bind:value={sshKey} class="font-mono text-xs" spellcheck="false" />
+				{/if}
 				<div class="flex gap-2">
-					<Button size="sm" disabled={!sshKey.trim()} onclick={() => ssh(true)}>Enable with this key</Button>
-					<Button size="sm" variant="ghost" onclick={() => ssh(false)}>Disable</Button>
+					{#if !sshHasKey || sshReplace}
+						<Button size="sm" disabled={!sshKey.trim() || sshBusy} onclick={() => ssh(true)}>{sshHasKey ? 'Use this key' : 'Enable with this key'}</Button>
+						{#if sshReplace}<Button size="sm" variant="ghost" onclick={() => ((sshReplace = false), (sshKey = ''))}>Cancel</Button>{/if}
+					{:else}
+						<Button size="sm" variant="outline" onclick={() => (sshReplace = true)}>Replace key</Button>
+					{/if}
+					{#if sshHasKey && !sshReplace}
+						<Button size="sm" variant="ghost" disabled={sshBusy} onclick={() => ssh(false)}>Turn off</Button>
+					{/if}
 				</div>
 			</div>
 		</Section>

@@ -143,6 +143,19 @@ ssh_disable() {
   echo "ssh off"
 }
 
+ssh_status() {   # one JSON line for the panel, which cannot read xkr-admin's home itself
+  local on=false keys=0 type="" name="" fp="" f=/home/xkr-admin/.ssh/authorized_keys
+  systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null && on=true
+  if [[ -s "$f" ]]; then
+    keys=$(grep -cE '^(ssh-|ecdsa-)' "$f" || true)
+    read -r type _ name < <(grep -m1 -E '^(ssh-|ecdsa-)' "$f") || true
+    fp=$(ssh-keygen -lf "$f" 2>/dev/null | head -1 | awk '{print $2}')
+  fi
+  # the key line matched xkr-admin's own pattern when it was written: no quotes or backslashes
+  printf '{"on":%s,"keys":%s,"type":"%s","name":"%s","fingerprint":"%s","keep":%s}\n' \
+    "$on" "${keys:-0}" "$type" "${name//[\"\\]/}" "$fp" "$([[ "${XKR_KEEP_SSH:-0}" == 1 ]] && echo true || echo false)"
+}
+
 # ---------------------------------------------------------------- updates
 # update.conf: UPDATE_BASE + CHANNEL -> $UPDATE_BASE/$CHANNEL/manifest.json (and .sig next to it),
 # or UPDATE_URL for the full manifest address. producer/publish-update.sh makes and uploads both.
@@ -527,6 +540,7 @@ case "$cmd" in
   renew-invite)   not_while_packing; renew_invite ;;
   ssh-enable)     ssh_enable "${1:-}" ;;
   ssh-disable)    ssh_disable ;;
+  ssh-status)     ssh_status ;;
   update-check)   update_check ;;
   update-apply)   not_while_packing; update_apply ;;
   node-update-apply) not_while_packing; node_update_start ;;
@@ -534,5 +548,5 @@ case "$cmd" in
   auto-update)    if packing; then echo "the node is packing the blockchain, not updating now"; else auto_update_all; fi ;;
   factory-reset)  factory_reset ;;
   factory-reset-offline) factory_reset_offline ;;
-  *) die "usage: xkr-admin apply-settings|restart-node|reboot|poweroff|renew-invite|ssh-enable KEY|ssh-disable|update-check|update-apply|node-update-apply|auto-update|factory-reset" ;;
+  *) die "usage: xkr-admin apply-settings|restart-node|reboot|poweroff|renew-invite|ssh-enable KEY|ssh-disable|ssh-status|update-check|update-apply|node-update-apply|auto-update|factory-reset" ;;
 esac

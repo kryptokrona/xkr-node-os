@@ -149,6 +149,16 @@ export type State = {
 
 export type Invite = { node?: { text: string; qr: string }; hugin?: { text: string; qr: string } };
 
+export type SshInfo = {
+	on?: boolean;
+	keys?: number;
+	type?: string;
+	name?: string;
+	fingerprint?: string;
+	keep?: boolean; // SSH stays on even without the panel's key (install-existing)
+	error?: string;
+};
+
 export const api = {
 	state: () => call<State>('/api/state'),
 	setup: (password: string) => call('/api/setup', { password }),
@@ -159,6 +169,7 @@ export const api = {
 	invite: () => call<Invite>('/api/invite'),
 	log: () => call<{ lines: string[] | string }>('/api/log'),
 	update: () => call<UpdateInfo>('/api/update'),
+	ssh: () => call<SshInfo>('/api/ssh'),
 	settings: (s: Partial<Settings>) => call<{ ok: boolean; settings: Settings }>('/api/settings', s),
 	password: (old: string, nw: string) => call('/api/password', { old, new: nw }),
 	action: (action: string, extra: Record<string, unknown> = {}) =>
