@@ -19,7 +19,6 @@
 
 	const st = live.status!;
 	const s = st.settings;
-	const nano = !s.p2pool_default; // the 1 GB board: p2pool is off by default there
 	let mode = $state<Settings['mode']>(s.mode);
 	let hugin = $state(s.hugin);
 	let p2pool = $state(s.p2pool ?? s.p2pool_default);
@@ -138,7 +137,7 @@
 						<p class="text-muted-foreground text-sm leading-relaxed">Your node can do more than keep the blockchain. Both are optional.</p>
 					</div>
 					{@render toggle('Hugin message relay', 'Hugin is Kryptokrona’s private messenger. A relay passes encrypted messages on for other people; it can’t read them. It uses very little power and earns small fees.', '', hugin, (v) => (hugin = v))}
-					{@render toggle('p2pool (mining pool)', 'A mining pool without a company in the middle: your own miners connect to this node and share rewards with other miners. It is also how relay fees are paid out.', nano ? 'Not recommended on the Nano: it has 1 GB of memory, and p2pool needs more. Leave it off unless you know you need it.' : '', p2pool, (v) => (p2pool = v))}
+					{@render toggle('p2pool (mining pool)', 'A mining pool without a company in the middle: your own miners connect to this node and share rewards with other miners. It is also how relay fees are paid out.', '', p2pool, (v) => (p2pool = v))}
 				{:else if step === 'rewards'}
 					<div class="flex flex-col gap-2">
 						<h1 class="text-2xl">Where should rewards go?</h1>

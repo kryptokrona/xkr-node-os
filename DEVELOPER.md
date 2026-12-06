@@ -68,7 +68,7 @@ Off by default. The owner turns it on in Settings → Mining. It mines only into
   - the miner can only reach localhost
 - **Status:** the guard writes `/run/xkr-miner.state`: state, reason, temperature, and the miner's own hashrate and accepted/rejected shares from its status line. It shows an error when a running miner stops reporting for 45 s. xkrd's `/status` totals (`stratum_hashrate`, `stratum_miners`) count every miner on the stratum, and a public node opens the stratum to the network, so they are not used for this board's figures. Only p2pool-chain shares (`shares_found`) come from xkrd, labelled as the node's (all its miners' on a public node). The panel shows them in Settings and on the Node page.
 - **Earnings:** a Cortex-A53 earns very little. The panel says so, and presents mining as supporting the network rather than income.
-- **On the Nano:** p2pool is off by default because of the 1 GB of RAM, so turning on mining also means turning on p2pool. Measure memory with both running before recommending it.
+- **On the Nano:** p2pool is off by default, so turning on mining also means turning on p2pool. Measured on a 4 GB Zero 3 (2026-12-06): with p2pool on, xkrd stays near 100 MB, and about 200 MB while a wallet resyncs 40 000 blocks; the whole board peaked at 370 MB.
 - **Factory reset:** this turns mining off.
 
 ## Updates
@@ -309,21 +309,15 @@ The built files in `static/` are what the image ships, so build again after chan
 Licence: the components and theme come from the xkr repo, which is GPL-3.0, so the panel is GPL-3.0 as well. Units sold must come with an offer of the source.
 
 ## Not tested yet (needs real hardware or Linux)
-- The chain bootstrap and the factory test as systemd services on a real card (run as root, XKRCONF mounted, a real 20 GB chain from the station, several nodes at once). The scripts and the station pass their tests on the Pi and in CI with stand-ins, and the real factory test has reported to the real station.
-- The Nano's image is built and booted in QEMU only: its bootloader, kernel, device tree, Wi-Fi and LEDs need a real board. The Pi 5 image hasn't been built yet.
+- The factory test on several boards at once against one station. One Zero 3 has run the whole flow on a real card (bootstrap of the real 19 GB chain from the station, card test, memtester, sync, burn-in, report).
+- The Nano's Wi-Fi. Its bootloader (the pinned DietPi U-Boot), kernel and device tree boot on a real Zero 3. The Pi 5 image hasn't been built yet.
 - Zero 3 LEDs on a real ring. Checked on a bare board: `/dev/spidev1.0` appears, our `xkr-zero3-spi1` overlay muxes PH5–PH8 to SPI1 (Armbian's `spidev1_0` alone leaves the pins unclaimed), and led.py writes its frames at 3 MHz. The light itself, and the 74AHCT1G125 on the ring, still need a look.
 - Pi 5 LEDs: Adafruit's NeoPixel driver on the RP1 PIO (GPIO10, header pin 19, the same wire as before). It needs `/dev/pio0`, which comes with current Pi 5 firmware and kernel. The driver is 1.0.0rc2, a release candidate. A 3.3 V data line into 5 V WS2812B usually works; a 74AHCT125 level shifter makes it certain.
 - xkrd's `--private` invite log lines are parsed from `--log-json` output (`fields.invite`). Check against a real run, since there is no RPC for the invite yet.
-- On the Zero 3 (1 GB), p2pool is off (`XKR_P2POOL=0`), and without p2pool Hugin relay rewards don't reach the payout address. Measure memory on hardware before turning p2pool on.
-- Mining on hardware:
-  - `xkr-miner --pool` against xkrd's own p2pool, and the shares it accepts. Kryptokrona's old C++ p2pool computed wrong CryptoNight-Turtle hashes on ARM64; xkrd's Rust p2pool should not, but check that shares are accepted on the Nano.
-  - the real hashrate, temperature and memory with p2pool and 1 or 2 threads
-  - `IPAddressAllow=localhost` with the stratum connection
-  - `systemctl freeze`/`thaw` on the miner (cgroup v2 freezer), and the miner's real memory use, to tighten `MemoryHigh`/`MemoryMax`
-- Updates on a real node:
-  - the timer firing
+- p2pool on a 1 GB Zero 3: measured only on the 4 GB board (peak 370 MB for the whole board with p2pool and a wallet resyncing). Without p2pool, Hugin relay rewards don't reach the payout address.
+- Mining on a 1 GB board, and while the board is hot (the guard's freeze). Checked on a 4 GB Zero 3 (2026-12-06): `xkr-miner --pool` against xkrd's own p2pool gets its shares accepted (0 rejected, so the ARM64 hashes match), 84 H/s on 1 thread and 166 H/s on 2 at 64 °C on a bare board; `systemctl freeze`/`thaw` stops and resumes it; `IPAddressAllow=localhost` lets it reach 127.0.0.1:3333 and nothing else; it uses 1.5 MB (2.6 MB peak), so `MemoryHigh`/`MemoryMax` are now 8/16 MB.
+- Updates on a real node (checked on the Zero 3: `xkr-update` runs and finds nothing new, unattended-upgrades allows only Debian's origins and holds Armbian's kernel and bootloader, needrestart is set to restart without asking):
   - a full `update-apply` with its systemd stop/start and rollback (on the Mac, only the check, signature, replay and auto-update decisions were tested, against local files)
   - a full node software update and its rollback (on the Mac: packing, signing, the manifest merge, the package check with good and bad packages, the panel's install flow against `dev/fake-admin.sh`)
-  - unattended-upgrades actually taking Debian updates and leaving Armbian's alone (`unattended-upgrade --dry-run -d`)
-  - needrestart restarting services without asking
+  - unattended-upgrades installing a real Debian update, and needrestart then restarting services
   - the 04:30 reboot

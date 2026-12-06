@@ -26,8 +26,9 @@ StandardError=journal
 Environment=RUST_LOG=warn
 # glibc: one malloc arena instead of one per thread
 Environment=MALLOC_ARENA_MAX=1
-MemoryHigh=24M
-MemoryMax=32M
+# Measured on a Zero 3 with 2 threads: 1.5 MB, 2.6 MB at its peak.
+MemoryHigh=8M
+MemoryMax=16M
 MemorySwapMax=0
 
 # The node always comes first: idle CPU class, lowest I/O class, first to go if memory runs out.
