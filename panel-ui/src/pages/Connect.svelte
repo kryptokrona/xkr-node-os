@@ -52,9 +52,10 @@
 			<Card.Content class="flex items-center justify-between gap-4">
 				<div class="flex min-w-0 flex-col gap-1">
 					<span class="text-muted-foreground text-xs tracking-wide uppercase">Node address</span>
-					<span class="text-primary truncate font-mono text-lg">{host}:11898</span>
+					<span class="text-primary truncate font-mono text-lg">http://{host}:11898</span>
+					<span class="text-muted-foreground text-xs">A wallet that asks for host and port separately: {host}, port 11898.</span>
 				</div>
-				<Copy text="{host}:11898" label="Address copied" />
+				<Copy text="http://{host}:11898" label="Address copied" />
 			</Card.Content>
 		</Card.Root>
 		<Section title="Reach it from outside your home" description="Forward these ports on your router to the node. No ports to open? Choose “Private node” in Settings and scan the invite instead.">

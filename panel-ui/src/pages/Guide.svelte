@@ -219,7 +219,7 @@
 							{#if mode === 'private'}
 								The Connect page shows the invite QR code to scan in your wallet.
 							{:else}
-								In your wallet, set the node to <span class="text-primary font-mono">{host}:11898</span>. The Connect page has the details.
+								In your wallet, set the node to <span class="text-primary font-mono">http://{host}:11898</span>. The Connect page has the details.
 							{/if}
 						</span>
 					</div>
