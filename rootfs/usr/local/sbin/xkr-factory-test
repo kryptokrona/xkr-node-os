@@ -87,6 +87,9 @@ ping() {
 }
 step() { state "step=$1"; log "---- $1"; ping; }
 rpc_status() { curl -fsS --max-time 10 "$RPC/status" 2>/dev/null; }
+# durations use the time since boot: the board has no clock battery, and the network time
+# sync can move the wall clock by hours in the middle of a step
+up() { local u; read -r u _ < /proc/uptime; echo "${u%%.*}"; }
 jget() { python3 -I -c 'import json,sys
 d=json.load(sys.stdin)
 for k in sys.argv[1].split("."): d=(d or {}).get(k) if isinstance(d,dict) else None
@@ -190,8 +193,8 @@ else rec memory skip "" "memtester is not installed"; fi
 
 # ---- 6. the node syncs with the network
 step sync
-deadline=$(( $(date +%s) + SYNC_MINUTES * MIN )); t0=$(date +%s); synced=0 s=""
-while (( $(date +%s) <= deadline )); do
+deadline=$(( $(up) + SYNC_MINUTES * MIN )); t0=$(up); synced=0 s=""
+while (( $(up) <= deadline )); do
   s=$(rpc_status)
   if [[ -n "$s" ]]; then
     [[ $(jget state.mismatch <<<"$s") == true ]] && break
@@ -200,10 +203,10 @@ while (( $(date +%s) <= deadline )); do
   fi
   sleep $(( MIN >= 6 ? 10 : 1 ))
 done
-SYNC_S=$(( $(date +%s) - t0 ))
+SYNC_S=$(( $(up) - t0 ))
 XKRD_VERSION=""; [[ -n "$s" ]] && XKRD_VERSION=$(jget version <<<"$s")
 if [[ -n "$s" && $(jget state.mismatch <<<"$s") == true ]]; then rec sync fail "" "xkrd reports a state hash mismatch"
-elif (( synced )); then rec sync pass "height $(jget height <<<"$s")" "$(( $(date +%s) - t0 )) s, $(jget peers.total <<<"$s") peers"
+elif (( synced )); then rec sync pass "height $(jget height <<<"$s")" "$(( $(up) - t0 )) s, $(jget peers.total <<<"$s") peers"
 elif [[ -z "$s" ]]; then rec sync fail "" "xkrd did not answer"
 else rec sync fail "height $(jget height <<<"$s") of $(jget network_height <<<"$s")" "not in sync after $SYNC_MINUTES min"; fi
 
@@ -220,12 +223,12 @@ FMAX=$(readf "$SYS/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
 T_IDLE=$(temp); T_MAX=$T_IDLE; F_MIN=${FMAX:-0}
 secs=$(( BURN_MINUTES * MIN )); pids=()
 for _ in $(seq "$(nproc)"); do timeout "$secs" sha256sum /dev/zero >/dev/null 2>&1 & pids+=($!); done
-end=$(( $(date +%s) + secs )); every=$(( MIN >= 6 ? MIN / 6 : 1 ))
-while (( $(date +%s) < end )); do
+end=$(( $(up) + secs )); every=$(( MIN >= 6 ? MIN / 6 : 1 ))
+while (( $(up) < end )); do
   sleep "$every"
   t=$(temp); (( t > T_MAX )) && T_MAX=$t
   f=$(freq); [[ "$f" =~ ^[0-9]+$ ]] && (( f < F_MIN )) && F_MIN=$f
-  state "temp=$t" "temp_max=$T_MAX" "burn_left=$(( end - $(date +%s) ))"; ping
+  state "temp=$t" "temp_max=$T_MAX" "burn_left=$(( end - $(up) ))"; ping
 done
 wait "${pids[@]}" 2>/dev/null
 fdetail=""; [[ "$FMAX" =~ ^[0-9]+$ ]] && fdetail=", lowest clock $(( F_MIN / 1000 )) of $(( FMAX / 1000 )) MHz"
