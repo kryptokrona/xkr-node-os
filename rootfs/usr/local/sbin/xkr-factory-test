@@ -187,7 +187,11 @@ else rec card pass "write $W MB/s, read $R MB/s" "$CARD_MB MiB"; fi
 step memory
 if command -v "$MEMTESTER" >/dev/null; then
   mb=$MEM_MB; (( mb > 0 )) || mb=$(awk '/^MemAvailable:/ {print int($2/1024/4)}' /proc/meminfo)
-  if mo=$("$MEMTESTER" "${mb}M" 1 2>&1); then rec memory pass "${mb} MiB" "of $MEM_TOTAL MiB"
+  # memtester takes many minutes on a big board: keep calling in, or the station shows "silent"
+  mo_f=$(mktemp); "$MEMTESTER" "${mb}M" 1 >"$mo_f" 2>&1 & mp=$!
+  n=0; while kill -0 "$mp" 2>/dev/null; do sleep 1; (( ++n % 30 )) || ping; done
+  wait "$mp"; mrc=$?; mo=$(cat "$mo_f"); rm -f "$mo_f"
+  if (( mrc == 0 )); then rec memory pass "${mb} MiB" "of $MEM_TOTAL MiB"
   else rec memory fail "${mb} MiB" "$(grep -m1 -i fail <<<"$mo" || tail -1 <<<"$mo")"; fi
 else rec memory skip "" "memtester is not installed"; fi
 
